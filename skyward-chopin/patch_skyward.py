@@ -35,6 +35,16 @@ def main():
     if old not in text:
         raise SystemExit(f"{surface}: format list not found")
     text = text.replace(old, new)
+    old = "let fastest = (mode.vrefresh() != preferred.vrefresh()).then_some(blob);"
+    new = "let fastest = None;"
+    if old not in text:
+        raise SystemExit(f"{surface}: fastest line not found")
+    text = text.replace(old, new)
+    old = "            s.to_fastest()?;\n"
+    new = "            // Stay in the panel's preferred mode; MTK panels tear when switched here.\n"
+    if old not in text:
+        raise SystemExit(f"{surface}: to_fastest call not found")
+    text = text.replace(old, new)
     start = text.index("        pub fn turn_off(&mut self) -> Result<()> {")
     end = text.index("\n        }", start) + len("\n        }")
     text = text[:start] + """        pub fn turn_off(&mut self) -> Result<()> {
