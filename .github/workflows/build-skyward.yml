@@ -1,0 +1,101 @@
+name: Build Skyward for chopin
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: URL of the gzip-compressed A17 boot base (boot.img.gz)
+        required: true
+      base_sha256:
+        description: Optional SHA-256 of the compressed base
+        required: false
+        default: ""
+      skyward_ref:
+        description: Upstream kirklin/skyward ref to build
+        required: false
+        default: v0.5.0
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out this repository
+        uses: actions/checkout@v4
+        with:
+          path: build
+
+      - name: Check out upstream Skyward
+        uses: actions/checkout@v4
+        with:
+          repository: kirklin/skyward
+          ref: ${{ inputs.skyward_ref }}
+          path: build/skyward
+
+      - name: Install the Rust toolchain Skyward names
+        working-directory: build/skyward
+        shell: bash
+        run: rustup toolchain install
+
+      - name: Install the Android NDK
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r29
+          add-to-path: false
+
+      - name: Point cargo-ndk at the NDK
+        shell: bash
+        env:
+          NDK: ${{ steps.ndk.outputs.ndk-path }}
+        run: echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+
+      - name: Install cargo-ndk
+        shell: bash
+        run: cargo install cargo-ndk --version 4.1.2 --locked
+
+      - name: Build the Skyward recovery service
+        working-directory: build/skyward
+        shell: bash
+        run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward
+
+      - name: Build the static second-system init
+        working-directory: build/skyward
+        shell: bash
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward-system-init --target-dir target/system-init
+
+      - name: Download the chopin boot base
+        shell: bash
+        env:
+          BASE_URL: ${{ inputs.base_url }}
+          BASE_SHA: ${{ inputs.base_sha256 }}
+        run: |
+          set -e
+          curl -fL --retry 3 -o boot-base.img.gz "$BASE_URL"
+          if [ -n "$BASE_SHA" ]; then
+            echo "$BASE_SHA  boot-base.img.gz" | sha256sum --check
+          fi
+          gzip -d boot-base.img.gz
+          size=$(stat -c%s boot-base.img)
+          echo "base boot image: $size bytes"
+          test "$size" -eq 134217728
+
+      - name: Pack Skyward into a v2 boot image
+        shell: bash
+        run: |
+          set -e
+          mkdir -p out
+          python3 build/skyward-chopin/pack_chopin.py --base boot-base.img --binary build/skyward/target/aarch64-linux-android/release/skyward --system-init build/skyward/target/system-init/aarch64-linux-android/release/system-init --config build/skyward-chopin/chopin.toml --font build/skyward/resources/fonts/MiSansVF.ttf --mono build/skyward/resources/fonts/KirkMono-Regular.ttf --mono-license build/skyward/resources/fonts/KirkMono-OFL.txt --task-profiles build/skyward/crates/skyward-pack/src/task_profiles.json --mtp-rc build/skyward/crates/skyward-pack/src/mtp.rc --out out/skyward-chopin.img
+          zip -9 out/skyward-chopin.zip out/skyward-chopin.img
+
+      - name: Upload the image
+        uses: actions/upload-artifact@v4
+        with:
+          name: skyward-chopin
+          path: out/skyward-chopin.zip
+          if-no-files-found: error
+          retention-days: 7
