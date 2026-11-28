@@ -128,6 +128,29 @@ fn ensure_binder_nodes() {
     text = text.replace(old, new, 1)
     secure.write_text(text)
 
+    phone = args.skyward / "crates/skyward-programs/src/phone.rs"
+    text = phone.read_text()
+    old = """            let text = match fs::read_to_string(&file) {
+                Ok(text) => text,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(e).with_context(|| format!("read {}", file.display())),
+            };"""
+    new = """            let text = match fs::read(&file) {
+                Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(e).with_context(|| format!("read {}", file.display())),
+            };"""
+    if old not in text:
+        raise SystemExit(f"{phone}: rc read line not found")
+    text = text.replace(old, new, 1)
+    old = "                let text = fs::read_to_string(&at).with_context(|| format!(\"read {}\", at.display()))?;"
+    new = ("                let bytes = fs::read(&at).with_context(|| format!(\"read {}\", at.display()))?;\n"
+           "                let text = String::from_utf8_lossy(&bytes).into_owned();")
+    if old not in text:
+        raise SystemExit(f"{phone}: description read line not found")
+    text = text.replace(old, new, 1)
+    phone.write_text(text)
+
     keys = args.skyward / "crates/skyward/src/keys.rs"
     text = keys.read_text()
     old = ("        let partition = mounted.iter().find(|m| m.partition == named)"
