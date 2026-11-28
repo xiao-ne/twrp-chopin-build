@@ -24,22 +24,6 @@ on init
     mount none /mnt/bl /sys/class/backlight bind
 
 on init
-    mkdir /mnt/fakedt 0777
-    mkdir /mnt/fakedt/soc 0777
-    mkdir /mnt/fakedt/soc/mtk_panel 0777
-    mkdir /mnt/fakedt/soc/mtk_panel/mtk_panel 0777
-    copy /fake/normal /mnt/fakedt/soc/mtk_panel/mtk_panel/mi,normal-max-brightness-clone
-    copy /fake/full /mnt/fakedt/soc/mtk_panel/mtk_panel/mi,max-brightness-clone
-    mount none /mnt/fakedt /sys/firmware/devicetree/base bind
-
-on init
-    mkdir /mnt/msm 0777
-    mkdir /mnt/msm/msm_drm 0777
-    mkdir /mnt/msm/msm_drm/parameters 0777
-    copy /fake/dsi /mnt/msm/msm_drm/parameters/dsi_display0
-    mount none /mnt/msm /sys/module bind
-
-on init
     mkdir /skyward 0777
     copy /cfg/device.toml /skyward/device.toml
     copy /cfg/system-init /skyward/system-init
@@ -66,9 +50,6 @@ def main():
     ap.add_argument("--mono", required=True)
     ap.add_argument("--mono-license", required=True)
     ap.add_argument("--mtp-rc", required=True)
-    ap.add_argument("--fake-normal", required=True)
-    ap.add_argument("--fake-full", required=True)
-    ap.add_argument("--fake-dsi", required=True)
     args = ap.parse_args()
 
     work = args.work
@@ -91,12 +72,9 @@ def main():
         entries.append({"name": name, "mode": mode, "uid": 0, "gid": 0,
                         "mtime": 0, "payload": open(path, "rb").read()})
 
-    for name in (b"fake", b"cfg"):
+    for name in (b"cfg",):
         entries.append({"name": name, "mode": 0o040755, "uid": 0, "gid": 0,
                         "mtime": 0, "payload": b""})
-    add(b"fake/normal", args.fake_normal)
-    add(b"fake/full", args.fake_full)
-    add(b"fake/dsi", args.fake_dsi)
     add(b"cfg/device.toml", args.config)
     add(b"cfg/system-init", args.system_init, 0o100755)
     add(b"cfg/MiSansVF.ttf", args.font)
