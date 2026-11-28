@@ -91,6 +91,16 @@ fn ensure_binder_nodes() {
     if old not in text:
         raise SystemExit(f"{main}: recovery body not found")
     text = text.replace(old, new, 1)
+    old = '    std::fs::write(FIRMWARE_FALLBACK, "1").with_context(|| format!("write 1 to {FIRMWARE_FALLBACK}"))?;'
+    new = '    let _ = std::fs::write(FIRMWARE_FALLBACK, "1");'
+    if old not in text:
+        raise SystemExit(f"{main}: firmware fallback line not found")
+    text = text.replace(old, new, 1)
+    old = "            let found = secure::libraries().and_then(|libraries| keys::found(slot, libraries.as_deref()));"
+    new = "            let libraries = secure::libraries().unwrap_or(None);\n            let found = keys::found(slot, libraries.as_deref());"
+    if old not in text:
+        raise SystemExit(f"{main}: prepare libraries line not found")
+    text = text.replace(old, new, 1)
     main.write_text(text)
 
     inp = args.skyward / "crates/skyward/src/input.rs"
