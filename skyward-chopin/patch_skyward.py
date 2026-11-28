@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Patch Skyward v0.5.0 for chopin's MTK keypad and backlight."""
+"""Patch Skyward v0.5.0 for chopin's MTK keypad, backlight and display."""
 
 import argparse
 from pathlib import Path
@@ -18,6 +18,32 @@ def main():
         raise SystemExit(f"{ui}: backlight line not found")
     ui.write_text(text.replace(old, new))
 
+    surface = args.skyward / "crates/skyward-ui/src/surface.rs"
+    text = surface.read_text()
+    old = """            let pick = [
+                (DrmFourcc::Xbgr8888, Order::Rgba),
+                (DrmFourcc::Abgr8888, Order::Rgba),
+                (DrmFourcc::Xrgb8888, Order::Bgra),
+                (DrmFourcc::Argb8888, Order::Bgra),
+            ];"""
+    new = """            let pick = [
+                (DrmFourcc::Xrgb8888, Order::Bgra),
+                (DrmFourcc::Argb8888, Order::Bgra),
+                (DrmFourcc::Xbgr8888, Order::Rgba),
+                (DrmFourcc::Abgr8888, Order::Rgba),
+            ];"""
+    if old not in text:
+        raise SystemExit(f"{surface}: format list not found")
+    text = text.replace(old, new)
+    start = text.index("        pub fn turn_off(&mut self) -> Result<()> {")
+    end = text.index("\n        }", start) + len("\n        }")
+    text = text[:start] + """        pub fn turn_off(&mut self) -> Result<()> {
+            // MTK panels do not come back from a CRTC disable; leave KMS on
+            // and blank through the backlight instead.
+            Ok(())
+        }""" + text[end:]
+    surface.write_text(text)
+
     inp = args.skyward / "crates/skyward/src/input.rs"
     text = inp.read_text()
     old = "let keys = dev.supported_keys().is_some_and(|k| KEYS.iter().any(|c| k.contains(*c)));"
@@ -26,7 +52,7 @@ def main():
     if old not in text:
         raise SystemExit(f"{inp}: keys line not found")
     inp.write_text(text.replace(old, new))
-    print("patched ui.rs and input.rs")
+    print("patched ui.rs, surface.rs and input.rs")
 
 
 if __name__ == "__main__":
