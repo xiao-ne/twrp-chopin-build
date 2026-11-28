@@ -67,6 +67,32 @@ def main():
         raise SystemExit(f"{fstab}: fstab FILES line not found")
     fstab.write_text(text.replace(old, new))
 
+    main = args.skyward / "crates/skyward/src/main.rs"
+    text = main.read_text()
+    helper = '''#[cfg(target_os = "android")]
+fn ensure_binder_nodes() {
+    for (path, minor) in [("/dev/binder", 200u64), ("/dev/hwbinder", 212), ("/dev/vndbinder", 214)] {
+        let name = std::ffi::CString::new(path).expect("binder path has no NUL");
+        let dev = ((10u64) << 8) | minor;
+        unsafe {
+            libc::mknod(name.as_ptr(), libc::S_IFCHR | 0o666, dev as libc::dev_t);
+        }
+    }
+}
+
+'''
+    if "fn ensure_binder_nodes()" not in text:
+        marker = "fn recovery() -> Result<()> {"
+        if marker not in text:
+            raise SystemExit(f"{main}: recovery function not found")
+        text = text.replace(marker, helper + marker, 1)
+    old = "    let run = || -> Result<()> {\n        // Open to the programs"
+    new = "    let run = || -> Result<()> {\n        #[cfg(target_os = \"android\")]\n        ensure_binder_nodes();\n        // Open to the programs"
+    if old not in text:
+        raise SystemExit(f"{main}: recovery body not found")
+    text = text.replace(old, new, 1)
+    main.write_text(text)
+
     inp = args.skyward / "crates/skyward/src/input.rs"
     text = inp.read_text()
     old = "let keys = dev.supported_keys().is_some_and(|k| KEYS.iter().any(|c| k.contains(*c)));"
@@ -75,7 +101,7 @@ def main():
     if old not in text:
         raise SystemExit(f"{inp}: keys line not found")
     inp.write_text(text.replace(old, new))
-    print("patched ui.rs, surface.rs, fstab.rs and input.rs")
+    print("patched ui.rs, surface.rs, fstab.rs, main.rs and input.rs")
 
 
 if __name__ == "__main__":
