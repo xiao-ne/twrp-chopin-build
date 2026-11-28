@@ -31,7 +31,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: kirklin/skyward
-          ref: ${{{ inputs.skyward_ref }}
+          ref: ${{ inputs.skyward_ref }}
           path: build/skyward
 
       - name: Install the Rust toolchain Skyward names
@@ -49,7 +49,7 @@ jobs:
       - name: Point cargo-ndk at the NDK
         shell: bash
         env:
-          NDK: ${{{ steps.ndk.outputs.ndk-path }}
+          NDK: ${{ steps.ndk.outputs.ndk-path }}
         run: echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
 
       - name: Install cargo-ndk
@@ -71,8 +71,8 @@ jobs:
       - name: Download the chopin boot base
         shell: bash
         env:
-          BASE_URL: ${{{ inputs.base_url }}
-          BASE_SHA: ${{{ inputs.base_sha256 }}
+          BASE_URL: ${{ inputs.base_url }}
+          BASE_SHA: ${{ inputs.base_sha256 }}
         run: |
           set -e
           curl -fL --retry 3 -o boot-base.img.gz "$BASE_URL"
