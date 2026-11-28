@@ -53,7 +53,7 @@ probe = "http://connect.rom.miui.com/generate_204"
 [[service]]
 path = "/system/bin/servicemanager"
 user = "root"
-group = "root"
+groups = ["root"]
 
 [update]
 server = "https://update.miui.com/updates/miotaV3.php"
