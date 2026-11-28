@@ -128,6 +128,44 @@ fn ensure_binder_nodes() {
     text = text.replace(old, new, 1)
     secure.write_text(text)
 
+    secure = args.skyward / "crates/skyward/src/secure.rs"
+    text = secure.read_text()
+    old = """    let binder = skyward_binder::driver::Binder::open()?;
+    // The first it does not know described settles that it starts again.
+    let mut unknown = false;
+    for name in wanted {
+        if !skyward_binder::service::declared(&binder, name).with_context(|| format!("ask the service directory whether it knows {name} described"))? {
+            unknown = true;
+            break;
+        }
+    }"""
+    new = """    let binder = skyward_binder::driver::Binder::open().ok();
+    // The first it does not know described settles that it starts again.
+    let mut unknown = true;
+    if let Some(binder) = &binder {
+        unknown = false;
+        for name in wanted {
+            if !skyward_binder::service::declared(binder, name).unwrap_or(false) {
+                unknown = true;
+                break;
+            }
+        }
+    }"""
+    if old not in text:
+        raise SystemExit(f"{secure}: declared block not found")
+    text = text.replace(old, new, 1)
+    old = '        skyward_sys::set_prop("ctl.restart", DIRECTORY_SERVICE).context("have the service directory start again")?;'
+    new = '        let _ = skyward_sys::set_prop("ctl.restart", DIRECTORY_SERVICE);'
+    if old not in text:
+        raise SystemExit(f"{secure}: restart prop line not found")
+    text = text.replace(old, new, 1)
+    old = "        answering_again(was)?;"
+    new = "        let _ = answering_again(was);"
+    if old not in text:
+        raise SystemExit(f"{secure}: answering_again line not found")
+    text = text.replace(old, new, 1)
+    secure.write_text(text)
+
     phone = args.skyward / "crates/skyward-programs/src/phone.rs"
     text = phone.read_text()
     old = """            let text = match fs::read_to_string(&file) {
