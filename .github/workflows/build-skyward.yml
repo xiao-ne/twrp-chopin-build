@@ -34,6 +34,10 @@ jobs:
           ref: ${{ inputs.skyward_ref }}
           path: build/skyward
 
+      - name: Patch Skyward for chopin
+        shell: bash
+        run: python3 build/skyward-chopin/patch_skyward.py --skyward build/skyward
+
       - name: Install the Rust toolchain Skyward names
         working-directory: build/skyward
         shell: bash
@@ -98,10 +102,7 @@ jobs:
             --font ../build/skyward/resources/fonts/MiSansVF.ttf \
             --mono ../build/skyward/resources/fonts/KirkMono-Regular.ttf \
             --mono-license ../build/skyward/resources/fonts/KirkMono-OFL.txt \
-            --mtp-rc ../build/skyward/crates/skyward-pack/src/mtp.rc \
-            --fake-normal ../build/skyward-chopin/fake-normal.bin \
-            --fake-full ../build/skyward-chopin/fake-full.bin \
-            --fake-dsi ../build/skyward-chopin/fake-dsi.txt
+            --mtp-rc ../build/skyward/crates/skyward-pack/src/mtp.rc
           ../build/skyward-chopin/magiskboot repack ../boot-base.img ../out/skyward-chopin.img
 
       - name: Zip and upload the image
