@@ -16,6 +16,9 @@ service skyward /system/bin/recovery
     oneshot
 
 on init
+    mknod /dev/binder c 10 200 0 0 0666
+    mknod /dev/hwbinder c 10 212 0 0 0666
+    mknod /dev/vndbinder c 10 214 0 0 0666
     mkdir /mnt 0777
     mkdir /mnt/bl 0777
     mkdir /mnt/bl/lcd 0777
@@ -78,9 +81,6 @@ def main():
     for name in (b"cfg",):
         entries.append({"name": name, "mode": 0o040755, "uid": 0, "gid": 0,
                         "mtime": 0, "payload": b""})
-    for name, minor in ((b"dev/binder", 200), (b"dev/hwbinder", 212), (b"dev/vndbinder", 214)):
-        entries.append({"name": name, "mode": 0o020000 | 0o666, "uid": 0, "gid": 0,
-                        "mtime": 0, "payload": b"", "rdevmajor": 10, "rdevminor": minor})
     add(b"cfg/device.toml", args.config)
     add(b"cfg/system-init", args.system_init, 0o100755)
     add(b"cfg/MiSansVF.ttf", args.font)
