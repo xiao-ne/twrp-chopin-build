@@ -128,6 +128,17 @@ fn ensure_binder_nodes() {
     text = text.replace(old, new, 1)
     secure.write_text(text)
 
+    keys = args.skyward / "crates/skyward/src/keys.rs"
+    text = keys.read_text()
+    old = ("        let partition = mounted.iter().find(|m| m.partition == named)"
+           ".with_context(|| format!(\"{named} is not mounted\"))?;\n"
+           "        partitions.push(Partition::mounted(name, &partition.mount_point));")
+    new = ("        let Some(partition) = mounted.iter().find(|m| m.partition == named) else { continue };\n"
+           "        partitions.push(Partition::mounted(name, &partition.mount_point));")
+    if old not in text:
+        raise SystemExit(f"{keys}: partition read line not found")
+    keys.write_text(text.replace(old, new, 1))
+
     inp = args.skyward / "crates/skyward/src/input.rs"
     text = inp.read_text()
     old = "let keys = dev.supported_keys().is_some_and(|k| KEYS.iter().any(|c| k.contains(*c)));"
