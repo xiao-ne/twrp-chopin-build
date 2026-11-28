@@ -111,6 +111,23 @@ fn ensure_binder_nodes() {
     text = text.replace(old, new, 1)
     main.write_text(text)
 
+    secure = args.skyward / "crates/skyward/src/secure.rs"
+    text = secure.read_text()
+    old = "    let device = skyward_block::loopdev::attach(&file, offset, length)?;"
+    new = ("    let device = match skyward_block::loopdev::attach(&file, offset, length) {\n"
+           "        Ok(device) => device,\n"
+           "        Err(_) => return Ok(None),\n"
+           "    };")
+    if old not in text:
+        raise SystemExit(f"{secure}: loop attach line not found")
+    text = text.replace(old, new, 1)
+    old = "    skyward_block::mount::mount_ro(&device, &at)?;"
+    new = "    if skyward_block::mount::mount_ro(&device, &at).is_err() { return Ok(None); }"
+    if old not in text:
+        raise SystemExit(f"{secure}: mount line not found")
+    text = text.replace(old, new, 1)
+    secure.write_text(text)
+
     inp = args.skyward / "crates/skyward/src/input.rs"
     text = inp.read_text()
     old = "let keys = dev.supported_keys().is_some_and(|k| KEYS.iter().any(|c| k.contains(*c)));"
