@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Patch Skyward v0.5.0 for chopin's MTK keypad, backlight and display."""
+"""Patch Skyward v0.5.0 for chopin's MTK keypad and backlight."""
 
 import argparse
 from pathlib import Path
@@ -35,6 +35,13 @@ def main():
     if old not in text:
         raise SystemExit(f"{surface}: format list not found")
     text = text.replace(old, new)
+    start = text.index("        pub fn turn_off(&mut self) -> Result<()> {")
+    end = text.index("\n        }", start) + len("\n        }")
+    text = text[:start] + """        pub fn turn_off(&mut self) -> Result<()> {
+            // MTK panels do not come back from a CRTC disable; leave KMS on
+            // and blank through the backlight instead.
+            Ok(())
+        }""" + text[end:]
     old = "let fastest = (mode.vrefresh() != preferred.vrefresh()).then_some(blob);"
     new = "let fastest = None;"
     if old not in text:
@@ -45,13 +52,6 @@ def main():
     if old not in text:
         raise SystemExit(f"{surface}: to_fastest call not found")
     text = text.replace(old, new)
-    start = text.index("        pub fn turn_off(&mut self) -> Result<()> {")
-    end = text.index("\n        }", start) + len("\n        }")
-    text = text[:start] + """        pub fn turn_off(&mut self) -> Result<()> {
-            // MTK panels do not come back from a CRTC disable; leave KMS on
-            // and blank through the backlight instead.
-            Ok(())
-        }""" + text[end:]
     surface.write_text(text)
 
     fstab = args.skyward / "crates/skyward-block/src/fstab.rs"
@@ -91,6 +91,9 @@ fn ensure_binder_nodes() {
     if old not in text:
         raise SystemExit(f"{main}: recovery body not found")
     text = text.replace(old, new, 1)
+    main.write_text(text)
+
+    text = main.read_text()
     old = '    std::fs::write(FIRMWARE_FALLBACK, "1").with_context(|| format!("write 1 to {FIRMWARE_FALLBACK}"))?;'
     new = '    let _ = std::fs::write(FIRMWARE_FALLBACK, "1");'
     if old not in text:
@@ -100,6 +103,11 @@ fn ensure_binder_nodes() {
     new = "            let libraries = secure::libraries().unwrap_or(None);\n            let found = keys::found(slot, libraries.as_deref());"
     if old not in text:
         raise SystemExit(f"{main}: prepare libraries line not found")
+    text = text.replace(old, new, 1)
+    old = "    let libraries = secure::libraries()?;"
+    new = "    let libraries = secure::libraries().unwrap_or(None);"
+    if old not in text:
+        raise SystemExit(f"{main}: bring_up libraries line not found")
     text = text.replace(old, new, 1)
     main.write_text(text)
 
@@ -111,7 +119,7 @@ fn ensure_binder_nodes() {
     if old not in text:
         raise SystemExit(f"{inp}: keys line not found")
     inp.write_text(text.replace(old, new))
-    print("patched ui.rs, surface.rs, fstab.rs, main.rs and input.rs")
+    print("patched ui.rs, surface.rs and input.rs")
 
 
 if __name__ == "__main__":
