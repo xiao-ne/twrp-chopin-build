@@ -79,7 +79,7 @@ def main():
         entries.append({"name": name, "mode": 0o040755, "uid": 0, "gid": 0,
                         "mtime": 0, "payload": b""})
     for name, minor in ((b"dev/binder", 200), (b"dev/hwbinder", 212), (b"dev/vndbinder", 214)):
-        entries.append({"name": name, "mode": 0o060000 | 0o666, "uid": 0, "gid": 0,
+        entries.append({"name": name, "mode": 0o020000 | 0o666, "uid": 0, "gid": 0,
                         "mtime": 0, "payload": b"", "rdevmajor": 10, "rdevminor": minor})
     add(b"cfg/device.toml", args.config)
     add(b"cfg/system-init", args.system_init, 0o100755)
