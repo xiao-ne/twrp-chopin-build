@@ -54,6 +54,19 @@ def main():
         }""" + text[end:]
     surface.write_text(text)
 
+    fstab = args.skyward / "crates/skyward-block/src/fstab.rs"
+    text = fstab.read_text()
+    old = 'pub const FILES: [&str; 2] = ["/vendor/etc/fstab.qcom", "/odm/etc/fstab.qcom"];'
+    new = ('pub const FILES: [&str; 4] = [\n'
+           '    "/vendor/etc/fstab.qcom",\n'
+           '    "/odm/etc/fstab.qcom",\n'
+           '    "/vendor/etc/fstab.mt6893",\n'
+           '    "/odm/etc/fstab.mt6893",\n'
+           '];')
+    if old not in text:
+        raise SystemExit(f"{fstab}: fstab FILES line not found")
+    fstab.write_text(text.replace(old, new))
+
     inp = args.skyward / "crates/skyward/src/input.rs"
     text = inp.read_text()
     old = "let keys = dev.supported_keys().is_some_and(|k| KEYS.iter().any(|c| k.contains(*c)));"
@@ -62,7 +75,7 @@ def main():
     if old not in text:
         raise SystemExit(f"{inp}: keys line not found")
     inp.write_text(text.replace(old, new))
-    print("patched ui.rs, surface.rs and input.rs")
+    print("patched ui.rs, surface.rs, fstab.rs and input.rs")
 
 
 if __name__ == "__main__":
