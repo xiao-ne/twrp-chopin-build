@@ -64,6 +64,15 @@ def main():
             e["payload"] = e["payload"] + RC
         if e["name"] == b"prop.default":
             props = e["payload"]
+            drop = (
+                b"ro.build.version.release",
+                b"ro.build.version.security_patch",
+                b"ro.vendor.build.security_patch",
+            )
+            props = b"".join(
+                line for line in props.splitlines(keepends=True)
+                if not any(line.startswith(key + b"=") for key in drop)
+            )
             if b"ro.secure=0" not in props:
                 props += b"\nro.secure=0\nro.adb.secure=0\nro.debuggable=1\nro.ota.allow_downgrade=true\n"
             e["payload"] = props
