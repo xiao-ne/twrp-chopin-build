@@ -16,9 +16,11 @@ service skyward /system/bin/recovery
     oneshot
 
 on init
-    mknod /dev/binder c 10 200 0 0 0666
-    mknod /dev/hwbinder c 10 212 0 0 0666
-    mknod /dev/vndbinder c 10 214 0 0 0666
+    mkdir /dev/binderfs 0777
+    mount binder binder /dev/binderfs
+    symlink /dev/binderfs/binder /dev/binder
+    symlink /dev/binderfs/hwbinder /dev/hwbinder
+    symlink /dev/binderfs/vndbinder /dev/vndbinder
     mkdir /mnt 0777
     mkdir /mnt/bl 0777
     mkdir /mnt/bl/lcd 0777
