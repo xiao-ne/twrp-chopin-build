@@ -42,5 +42,18 @@ paths = [
     "/sys/class/touch/touch_dev/update_rawdata",
 ]
 
+[wlan]
+modules = []
+interface = "wlan0"
+supplicant = "/vendor/bin/hw/wpa_supplicant"
+libraries = ["/vendor/lib64", "/system/lib64"]
+service = "android.hardware.wifi.supplicant.ISupplicant/default"
+probe = "http://connect.rom.miui.com/generate_204"
+
+[[service]]
+path = "/system/bin/servicemanager"
+user = "root"
+group = "root"
+
 [update]
 server = "https://update.miui.com/updates/miotaV3.php"
