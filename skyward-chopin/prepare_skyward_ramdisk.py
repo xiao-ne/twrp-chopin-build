@@ -16,7 +16,6 @@ service skyward /system/bin/recovery
     oneshot
 
 on init
-    setenv LD_LIBRARY_PATH /mnt/system/system/lib64:/mnt/system/system/lib64/bootstrap:/system/lib64:/vendor/lib64
     mkdir /dev/binderfs 0777
     mount binder binder /dev/binderfs
     symlink /dev/binderfs/binder /dev/binder
@@ -43,7 +42,6 @@ on init
     copy /cfg/skyward-mtp.rc /system/etc/init/skyward-mtp.rc
 
 on boot
-    start hwservicemanager
     start skyward
 """
 
@@ -77,7 +75,7 @@ def main():
         # servicemanager fails to load its libraries here and, because it is
         # marked critical, four failures reboot the whole phone. Drop the
         # critical flag so its crash cannot take down the recovery.
-        if e["name"] == b"system/etc/init/servicemanager.rc":
+        if e["name"] in (b"system/etc/init/servicemanager.rc", b"system/etc/init/hwservicemanager.rc"):
             lines = [ln for ln in e["payload"].splitlines(keepends=True)
                      if ln.strip() != b"critical"
                      and not ln.strip().startswith(b"onrestart")
