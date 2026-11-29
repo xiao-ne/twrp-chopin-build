@@ -260,12 +260,16 @@ fn ensure_binder_nodes() {
     // services is up, so it goes before the key service as well as the
     // credential and boot services.
     if credentials_kind == Kind::Hidl || boot_kind == Kind::Hidl || keys_kind == Kind::Hidl {
-        let directory = phone
+        // The directory may live in the installed system's own init folder,
+        // which a recovery does not read; the ramdisk may already start it.
+        // When it is named among the phone's programs, start it here too.
+        if let Some(directory) = phone
             .programs
             .iter()
             .find(|p| p.name == HARDWARE_DIRECTORY && phone.carries(p))
-            .context("the phone has hardware services of the older kind, and no directory for them among the programs its scripts name")?;
-        start(&mut out, started(phone, directory, Ready::Property(HARDWARE_DIRECTORY_READY), Vec::new()));
+        {
+            start(&mut out, started(phone, directory, Ready::Property(HARDWARE_DIRECTORY_READY), Vec::new()));
+        }
     }
 
     let keys_program = behind(phone, "the key service", &keys, |file| {
