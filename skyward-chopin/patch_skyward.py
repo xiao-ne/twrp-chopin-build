@@ -285,6 +285,26 @@ fn ensure_binder_nodes() {
             capabilities: Vec::new(),
         };
         start(&mut out, Started::from(directory_service));
+
+        // MediaTek's keymaster talks to the TEE through tee-supplicant,
+        // which Android's init starts only after the tee nodes appear. In a
+        // recovery those nodes are already there once init has run, so start
+        // it here as root before keymaster needs it.
+        let tee_supplicant = skyward_config::Service {
+            path: "/vendor/bin/tee-supplicant".into(),
+            args: Vec::new(),
+            libraries: vec!["/vendor/lib64".into(), "/system/lib64".into()],
+            oneshot: false,
+            ready_property: None,
+            ready_service: None,
+            registers: Vec::new(),
+            ready_hardware_service: None,
+            when: None,
+            user: None,
+            groups: Vec::new(),
+            capabilities: Vec::new(),
+        };
+        start(&mut out, Started::from(tee_supplicant));
     }
 
     let keys_program = behind(phone, "the key service", &keys, |file| {
