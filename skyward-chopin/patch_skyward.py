@@ -296,6 +296,23 @@ fn ensure_binder_nodes() {
     text = text[:start] + new_steps + text[end:]
     pse.write_text(text)
 
+    # Vendor HALs must load their own libraries before the recovery
+    # ramdisk's copies. MTK's keymaster mitee needs the vendor
+    # libkeymaster_portable.so (a different ABI from the one in ramdisk's
+    # /system/lib64) or it exits with status 255. Put vendor/odm first and
+    # keep /system/lib64 only as a fallback for the bionic base libraries.
+    old = 'const VENDOR_LIBRARIES: [&str; 3] = ["/system/lib64", "/vendor/lib64", "/vendor/lib64/hw"];'
+    new = 'const VENDOR_LIBRARIES: [&str; 3] = ["/vendor/lib64", "/vendor/lib64/hw", "/system/lib64"];'
+    if old not in text:
+        raise SystemExit(f"{pse}: VENDOR_LIBRARIES not found")
+    text = text.replace(old, new, 1)
+    old = 'const ODM_LIBRARIES: [&str; 4] = ["/system/lib64", "/vendor/lib64", "/vendor/lib64/hw", "/odm/lib64"];'
+    new = 'const ODM_LIBRARIES: [&str; 4] = ["/odm/lib64", "/vendor/lib64", "/vendor/lib64/hw", "/system/lib64"];'
+    if old not in text:
+        raise SystemExit(f"{pse}: ODM_LIBRARIES not found")
+    text = text.replace(old, new, 1)
+    pse.write_text(text)
+
     # MTK/HyperOS marks its FBE key directories with a "stretching" file
     # whose contents are just "nopassword" rather than a real scrypt
     # stretching record. Skyward refuses any key directory that has the
