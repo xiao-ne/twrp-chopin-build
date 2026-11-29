@@ -354,6 +354,20 @@ fn ensure_binder_nodes() {
     text = text.replace(old, new, 1)
     pse.write_text(text)
 
+    # Some phones ask f2fs for inline encryption when mounting /data. The
+    # decrypted device-mapper target a recovery builds has no inline
+    # encryption support, so the kernel refuses the mount with EINVAL. Drop
+    # those options; the filesystem still mounts and its files still read.
+    mo = args.skyward / "crates/skyward-block/src/mount.rs"
+    text = mo.read_text()
+    old = """    for word in options.iter().filter(|w| !w.is_empty()) {
+        match FLAGS.iter().find(|(name, _)| name == word) {"""
+    new = """    for word in options.iter().filter(|w| !w.is_empty() && !w.starts_with("inlinecrypt")) {
+        match FLAGS.iter().find(|(name, _)| name == word) {"""
+    if old not in text:
+        raise SystemExit(f"{mo}: split_options loop not found")
+    mo.write_text(text.replace(old, new, 1))
+
     # MTK/HyperOS marks its FBE key directories with a "stretching" file
     # whose contents are just "nopassword" rather than a real scrypt
     # stretching record. Skyward refuses any key directory that has the
