@@ -16,6 +16,7 @@ service skyward /system/bin/recovery
     oneshot
 
 on init
+    setenv LD_LIBRARY_PATH /mnt/system/system/lib64:/mnt/system/system/lib64/bootstrap:/system/lib64:/vendor/lib64
     mkdir /dev/binderfs 0777
     mount binder binder /dev/binderfs
     symlink /dev/binderfs/binder /dev/binder
@@ -24,8 +25,6 @@ on init
     chmod 0666 /dev/binder
     chmod 0666 /dev/hwbinder
     chmod 0666 /dev/vndbinder
-    start servicemanager
-    start hwservicemanager
     mkdir /mnt 0777
     mkdir /mnt/bl 0777
     mkdir /mnt/bl/lcd 0777
@@ -44,6 +43,7 @@ on init
     copy /cfg/skyward-mtp.rc /system/etc/init/skyward-mtp.rc
 
 on boot
+    start hwservicemanager
     start skyward
 """
 
