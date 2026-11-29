@@ -472,6 +472,49 @@ fn ensure_binder_nodes() {
     (args.skyward / "crates/skyward-binder/src/hidl.rs").write_bytes(hidl_dst.read_bytes())
     (args.skyward / "crates/skyward-crypto/src/keymaster4.rs").write_bytes(keym_dst.read_bytes())
 
+    # The phone's own key storage opens a stored key with only the tag
+    # length, the binding and the nonce. Naming the key's making parameters
+    # here makes the MTK secure world refuse the blob. Its auth token also
+    # carries a four-byte timestamp, not an eight-byte one.
+    k4 = args.skyward / "crates/skyward-crypto/src/keymaster4.rs"
+    text = k4.read_text()
+    old = """    let mut params = vec![
+        Param::enum_value(TAG_ALGORITHM, ALGORITHM_AES),
+        Param::integer(TAG_KEY_SIZE, 256),
+        Param::enum_value(TAG_BLOCK_MODE, BLOCK_MODE_GCM),
+        Param::enum_value(TAG_PADDING, PADDING_NONE),
+        Param::integer(TAG_MAC_LENGTH, 128),
+        Param::blob(TAG_NONCE, nonce),
+    ];
+    if !app_id.is_empty() {
+        params.push(Param::blob(TAG_APPLICATION_ID, app_id));
+    }
+    params"""
+    new = """    let mut params = vec![Param::integer(TAG_MAC_LENGTH, 128)];
+    if !app_id.is_empty() {
+        params.push(Param::blob(TAG_APPLICATION_ID, app_id));
+    }
+    params.push(Param::blob(TAG_NONCE, nonce));
+    params"""
+    if old in text:
+        text = text.replace(old, new, 1)
+    elif "let mut params = vec![Param::integer(TAG_MAC_LENGTH, 128)]" not in text:
+        raise SystemExit(f"{k4}: begin params not found")
+    old = """    field.u32(0); // padding before the 8-byte aligned timestamp
+    field.u64(note.map_or(0, |n| n.when as u64));
+    head.extend_from_slice(skyward_binder::parcel::Payload::values(&field));
+    let mac = note.map_or(&[][..], |n| n.mac.as_slice());
+    p.struct_with_tail_vec(&head, mac, 40); // mac at offset 40"""
+    new = """    field.u32(note.map_or(0, |n| n.when as u32));
+    head.extend_from_slice(skyward_binder::parcel::Payload::values(&field));
+    let mac = note.map_or(&[][..], |n| n.mac.as_slice());
+    p.struct_with_tail_vec(&head, mac, 32); // mac follows the four words"""
+    if old in text:
+        text = text.replace(old, new, 1)
+    elif "p.struct_with_tail_vec(&head, mac, 32)" not in text:
+        raise SystemExit(f"{k4}: auth token not found")
+    k4.write_text(text)
+
     # The d1x hidl.rs implements Payload::nested, which the v0.5.0 trait does
     # not declare, and the driver uses it to send nested buffers as SG. Add
     # both, matching the upstream 0.5.1 change.
