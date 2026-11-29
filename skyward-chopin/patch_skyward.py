@@ -535,7 +535,7 @@ fn ensure_binder_nodes() {
         let mut children = Vec::new();
         for (i, (seed, nonce)) in params.iter().enumerate() {
             let at = i * ELEMENT_BYTES;
-            let seed_at = self.keep(seed.clone());
+            let seed_at = if seed.is_empty() { 0 } else { self.keep(seed.clone()) };
             body[at..at + 8].copy_from_slice(&seed_at.to_le_bytes());
             body[at + 8..at + 12].copy_from_slice(&(seed.len() as u32).to_le_bytes());
             if !seed.is_empty() {
