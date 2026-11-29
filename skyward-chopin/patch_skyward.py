@@ -501,11 +501,23 @@ fn ensure_binder_nodes() {
         raise SystemExit(f"{k4}: begin params not found")
     old = """        let seed = read.vector().context("read the HMAC seed")?.to_vec();
         let nonce = read.vector().context("read the HMAC nonce")?.to_vec();"""
-    new = """        let seed = read.pointed().context("read the HMAC seed")?.to_vec();
-        let nonce = read.pointed().context("read the HMAC nonce")?.to_vec();"""
+    new = """        let field = read.pointed().context("read the HMAC parameters")?.to_vec();
+        let seed = if field.len() >= 12 {
+            let at = u64::from_le_bytes(field[0..8].try_into().expect("eight bytes"));
+            let count = u32::from_le_bytes(field[8..12].try_into().expect("four bytes")) as usize;
+            if at != 0 && count > 0 {
+                unsafe { std::slice::from_raw_parts(at as *const u8, count) }.to_vec()
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        let nonce = if field.len() >= 48 { field[16..48].to_vec() } else { vec![0u8; 32] };
+        let _child = read.pointed().ok();"""
     if old in text:
         text = text.replace(old, new, 1)
-    elif 'read.pointed().context("read the HMAC seed")' not in text:
+    elif 'read.pointed().context("read the HMAC parameters")' not in text:
         raise SystemExit(f"{k4}: HMAC fields not found")
     k4.write_text(text)
 
