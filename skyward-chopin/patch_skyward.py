@@ -354,19 +354,35 @@ fn ensure_binder_nodes() {
     text = text.replace(old, new, 1)
     pse.write_text(text)
 
-    # Some phones ask f2fs for inline encryption when mounting /data. The
-    # decrypted device-mapper target a recovery builds has no inline
-    # encryption support, so the kernel refuses the mount with EINVAL. Drop
-    # those options; the filesystem still mounts and its files still read.
-    mo = args.skyward / "crates/skyward-block/src/mount.rs"
-    text = mo.read_text()
-    old = """    for word in options.iter().filter(|w| !w.is_empty()) {
-        match FLAGS.iter().find(|(name, _)| name == word) {"""
-    new = """    for word in options.iter().filter(|w| !w.is_empty() && !w.starts_with("inlinecrypt")) {
-        match FLAGS.iter().find(|(name, _)| name == word) {"""
+    # MTK/HyperOS keeps the metadata encryption key in the directory its
+    # fstab names, but leaves the `metadata_encryption` flag out of that
+    # fstab. Without the flag Skyward reads the encrypted partition itself
+    # as f2fs and the mount fails. Where the directory holds a key, the
+    # partition is encrypted whole with AES-256-XTS and has to be mapped
+    # through the key service first, just as on phones that say so.
+    enc = args.skyward / "crates/skyward-crypto/src/encryption.rs"
+    text = enc.read_text()
+    old = """    for entry in entries {
+        if let Some(encryption) = Encryption::of(entry)? {
+            return Ok(Some((entry, encryption)));
+        }
+    }
+    Ok(None)"""
+    new = """    for entry in entries {
+        if let Some(encryption) = Encryption::of(entry)? {
+            return Ok(Some((entry, encryption)));
+        }
+    }
+    for entry in entries {
+        let Some(dir) = entry.extra("keydirectory") else { continue };
+        if Path::new(dir).join(KEY_DIR).join("encrypted_key").is_file() {
+            return Ok(Some((entry, Encryption { cipher: "aes-xts-plain64".into(), wrapped: false })));
+        }
+    }
+    Ok(None)"""
     if old not in text:
-        raise SystemExit(f"{mo}: split_options loop not found")
-    mo.write_text(text.replace(old, new, 1))
+        raise SystemExit(f"{enc}: whole not found")
+    enc.write_text(text.replace(old, new, 1))
 
     # MTK/HyperOS marks its FBE key directories with a "stretching" file
     # whose contents are just "nopassword" rather than a real scrypt
