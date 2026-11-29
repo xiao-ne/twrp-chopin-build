@@ -72,6 +72,17 @@ def main():
             e["payload"] = open(args.binary, "rb").read()
         if e["name"] in RCS:
             e["payload"] = e["payload"] + RC
+        # Skyward does not use Android's AIDL servicemanager: the keys come
+        # from HIDL keymaster through hwservicemanager. The ramdisk's older
+        # servicemanager fails to load its libraries here and, because it is
+        # marked critical, four failures reboot the whole phone. Drop the
+        # critical flag so its crash cannot take down the recovery.
+        if e["name"] == b"system/etc/init/servicemanager.rc":
+            lines = [ln for ln in e["payload"].splitlines(keepends=True)
+                     if ln.strip() != b"critical"
+                     and not ln.strip().startswith(b"onrestart")
+                     and ln.strip() != b"shutdown critical"]
+            e["payload"] = b"".join(lines)
         if e["name"] == b"prop.default":
             props = e["payload"]
             drop = (
