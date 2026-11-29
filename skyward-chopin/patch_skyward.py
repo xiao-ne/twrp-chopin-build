@@ -276,7 +276,13 @@ fn ensure_binder_nodes() {
         (file.contains("keymint") || file.contains("keymaster")) && !file.contains("strongbox")
     })?;
     let with_keys = |d: &Described| d.instance == INSTANCE && KEY_PACKAGES.contains(&d.package.as_str());
-    start(&mut out, started(phone, keys_program, ready(keys.clone(), keys_kind), besides(phone, keys_program, &keys, with_keys)));
+    let mut key_started = started(phone, keys_program, ready(keys.clone(), keys_kind), besides(phone, keys_program, &keys, with_keys));
+    // In a recovery the TEE nodes are owned by root, not by the accounts
+    // the installed system's init uses. Run the key HAL as root so it can
+    // open them; a recovery gives this program no other privilege.
+    key_started.service.user = None;
+    key_started.service.groups.clear();
+    start(&mut out, key_started);
 
     let alone = |_: &Described| false;
     let program = behind(phone, "the credential service", &credentials, |file| file.contains("gatekeeper"))?;
