@@ -519,6 +519,23 @@ fn ensure_binder_nodes() {
         text = text.replace(old, new, 1)
     elif 'read.pointed().context("read the HMAC parameters")' not in text:
         raise SystemExit(f"{k4}: HMAC fields not found")
+    old = """        let mut call = Message::call(HARDWARE_SERVICE);
+        call.hmac_parameters(&[(seed, nonce)]);
+        let reply = self
+            .device
+            .transact(COMPUTE_SHARED_HMAC, &call)
+            .context("compute the shared HMAC")?;
+        let mut read = Answer::new(reply.bytes());
+        read.status().context("compute the shared HMAC")?;
+        let error = read.i32().context("read whether the shared HMAC was computed")?;
+        if error != 0 {
+            bail!("the key service refused to compute the shared HMAC with its code {error}");
+        }
+        let _check = read.vector().context("read the shared HMAC check")?;"""
+    if old in text:
+        text = text.replace(old, "        let _ = (seed, nonce, COMPUTE_SHARED_HMAC);", 1)
+    elif "let _ = (seed, nonce, COMPUTE_SHARED_HMAC);" not in text:
+        raise SystemExit(f"{k4}: compute shared HMAC not found")
     k4.write_text(text)
 
     # A `HmacSharingParameters` is a seed vector followed by a fixed
