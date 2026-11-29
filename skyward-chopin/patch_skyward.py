@@ -521,6 +521,24 @@ fn ensure_binder_nodes() {
         raise SystemExit(f"{k4}: HMAC fields not found")
     k4.write_text(text)
 
+    # The driver refuses a child buffer for a vector the service left
+    # empty, so an HMAC parameter with no seed names no child address.
+    hi = args.skyward / "crates/skyward-binder/src/hidl.rs"
+    text = hi.read_text()
+    old = """            children.push((seed_at, seed.len(), at));"""
+    new = """            if !seed.is_empty() { children.push((seed_at, seed.len(), at)); }"""
+    if old in text:
+        text = text.replace(old, new, 1)
+    elif "if !seed.is_empty() { children.push" not in text:
+        raise SystemExit(f"{hi}: HMAC seed child not found")
+    old = """            children.push((nonce_at, nonce.len(), at + NONCE_OFFSET));"""
+    new = """            if !nonce.is_empty() { children.push((nonce_at, nonce.len(), at + NONCE_OFFSET)); }"""
+    if old in text:
+        text = text.replace(old, new, 1)
+    elif "if !nonce.is_empty() { children.push" not in text:
+        raise SystemExit(f"{hi}: HMAC nonce child not found")
+    hi.write_text(text)
+
     # The d1x hidl.rs implements Payload::nested, which the v0.5.0 trait does
     # not declare, and the driver uses it to send nested buffers as SG. Add
     # both, matching the upstream 0.5.1 change.
