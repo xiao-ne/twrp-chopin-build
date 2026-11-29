@@ -56,9 +56,6 @@ def main():
     ap.add_argument("--mono", required=True)
     ap.add_argument("--mono-license", required=True)
     ap.add_argument("--mtp-rc", required=True)
-    ap.add_argument("--fake-normal", required=True)
-    ap.add_argument("--fake-full", required=True)
-    ap.add_argument("--fake-dsi", required=True)
     args = ap.parse_args()
 
     work = args.work
