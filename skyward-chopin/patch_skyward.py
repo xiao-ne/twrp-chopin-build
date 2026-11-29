@@ -499,6 +499,14 @@ fn ensure_binder_nodes() {
         text = text.replace(old, new, 1)
     elif "let mut params = vec![Param::integer(TAG_MAC_LENGTH, 128)]" not in text:
         raise SystemExit(f"{k4}: begin params not found")
+    old = """        let seed = read.vector().context("read the HMAC seed")?.to_vec();
+        let nonce = read.vector().context("read the HMAC nonce")?.to_vec();"""
+    new = """        let seed = read.pointed().context("read the HMAC seed")?.to_vec();
+        let nonce = read.pointed().context("read the HMAC nonce")?.to_vec();"""
+    if old in text:
+        text = text.replace(old, new, 1)
+    elif 'read.pointed().context("read the HMAC seed")' not in text:
+        raise SystemExit(f"{k4}: HMAC fields not found")
     k4.write_text(text)
 
     # The d1x hidl.rs implements Payload::nested, which the v0.5.0 trait does
