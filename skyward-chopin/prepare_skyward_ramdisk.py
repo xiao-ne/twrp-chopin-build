@@ -41,9 +41,6 @@ on init
     copy /cfg/KirkMono-OFL.txt /skyward/KirkMono-OFL.txt
     copy /cfg/skyward-mtp.rc /system/etc/init/skyward-mtp.rc
 
-on init
-    start tee-supplicant
-
 on boot
     start skyward
 """
