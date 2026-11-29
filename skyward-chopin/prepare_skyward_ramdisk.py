@@ -16,12 +16,16 @@ service skyward /system/bin/recovery
     oneshot
 
 on init
-    start servicemanager
     mkdir /dev/binderfs 0777
     mount binder binder /dev/binderfs
     symlink /dev/binderfs/binder /dev/binder
     symlink /dev/binderfs/hwbinder /dev/hwbinder
     symlink /dev/binderfs/vndbinder /dev/vndbinder
+    chmod 0666 /dev/binder
+    chmod 0666 /dev/hwbinder
+    chmod 0666 /dev/vndbinder
+    start servicemanager
+    start hwservicemanager
     mkdir /mnt 0777
     mkdir /mnt/bl 0777
     mkdir /mnt/bl/lcd 0777
