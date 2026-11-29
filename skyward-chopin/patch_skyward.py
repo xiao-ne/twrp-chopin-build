@@ -311,6 +311,46 @@ fn ensure_binder_nodes() {
     text = text.replace(old, "", 1)
     ks.write_text(text)
 
+    # MTK/MediaTek HALs (keymaster mitee, hwservicemanager) ask for
+    # /system/bin/linker64, which the recovery ramdisk already carries, not
+    # the bootstrap linker inside com.android.runtime. That APEX is absent
+    # here, so do not let the missing loader abort the whole hardware
+    # directory preparation - the rest of it (hwbinder node, the HIDL
+    # manifest, hwservicemanager.disabled=false) is what keymaster needs.
+    sd = args.skyward / "crates/skyward/src/secure.rs"
+    text = sd.read_text()
+    old = """    let from = bundle(RUNTIME_BUNDLE)?
+        .map(|at| at.join(BUNDLE_LOADER))
+        .filter(|p| p.is_file())
+        .with_context(|| format!("the installed system carries no {RUNTIME_BUNDLE}, which holds the loader its own programs ask for"))?;
+    let dir = loader.parent().expect("the loader is in a directory");
+    fs::create_dir_all(dir).with_context(|| format!("make {}", dir.display()))?;
+    // Made under the recovery's own umask the folder is root's alone, and
+    // the programs that ask for this loader run as the users their init
+    // scripts name: as the system's own folder is, it is open to all.
+    fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .with_context(|| format!("open {} to every user", dir.display()))?;
+    if loader.exists() {
+        fs::remove_file(loader).with_context(|| format!("take away {}", loader.display()))?;
+    }
+    std::os::unix::fs::symlink(&from, loader).with_context(|| format!("point {} at {}", loader.display(), from.display()))?;"""
+    new = """    let bootstrap = bundle(RUNTIME_BUNDLE).ok().flatten()
+        .map(|at| at.join(BUNDLE_LOADER))
+        .filter(|p| p.is_file());
+    if let Some(from) = bootstrap {
+        let dir = loader.parent().expect("the loader is in a directory");
+        fs::create_dir_all(dir).with_context(|| format!("make {}", dir.display()))?;
+        fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .with_context(|| format!("open {} to every user", dir.display()))?;
+        if loader.exists() {
+            fs::remove_file(loader).with_context(|| format!("take away {}", loader.display()))?;
+        }
+        std::os::unix::fs::symlink(&from, loader).with_context(|| format!("point {} at {}", loader.display(), from.display()))?;
+    }"""
+    if old not in text:
+        raise SystemExit(f"{sd}: bootstrap loader block not found")
+    sd.write_text(text.replace(old, new, 1))
+
     # ---- Full HIDL Keymaster 4.0 support, adapted from the skyward-d1x
     # port (a real MediaTek Dimensity device). Copy in the two self-contained
     # files: the HIDL wire helpers and the keymaster 4.0 client.
