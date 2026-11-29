@@ -260,16 +260,31 @@ fn ensure_binder_nodes() {
     // services is up, so it goes before the key service as well as the
     // credential and boot services.
     if credentials_kind == Kind::Hidl || boot_kind == Kind::Hidl || keys_kind == Kind::Hidl {
-        // The directory may live in the installed system's own init folder,
-        // which a recovery does not read; the ramdisk may already start it.
-        // When it is named among the phone's programs, start it here too.
-        if let Some(directory) = phone
-            .programs
-            .iter()
-            .find(|p| p.name == HARDWARE_DIRECTORY && phone.carries(p))
-        {
-            start(&mut out, started(phone, directory, Ready::Property(HARDWARE_DIRECTORY_READY), Vec::new()));
-        }
+        // Start the hardware service directory here, after the installed
+        // system is mounted. The phone's rc puts it under /system, which a
+        // recovery does not read, so Android's init tries too early and its
+        // loader cannot find the HIDL libraries in /mnt/system. Starting it
+        // through the recovery gives it the right library path.
+        let directory_service = skyward_config::Service {
+            path: "/system/bin/hwservicemanager".into(),
+            args: Vec::new(),
+            libraries: vec![
+                "/mnt/system/system/lib64/bootstrap".into(),
+                "/mnt/system/system/lib64".into(),
+                "/mnt/system_ext/lib64".into(),
+                "/system/lib64".into(),
+            ],
+            oneshot: false,
+            ready_property: Some(HARDWARE_DIRECTORY_READY.into()),
+            ready_service: None,
+            registers: Vec::new(),
+            ready_hardware_service: None,
+            when: None,
+            user: Some("system".into()),
+            groups: vec!["system".into(), "readproc".into()],
+            capabilities: Vec::new(),
+        };
+        start(&mut out, Started::from(directory_service));
     }
 
     let keys_program = behind(phone, "the key service", &keys, |file| {
