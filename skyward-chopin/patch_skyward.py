@@ -521,23 +521,45 @@ fn ensure_binder_nodes() {
         raise SystemExit(f"{k4}: HMAC fields not found")
     k4.write_text(text)
 
-    # The driver refuses a child buffer for a vector the service left
-    # empty, so an HMAC parameter with no seed names no child address.
+    # A `HmacSharingParameters` is a seed vector followed by a fixed
+    # 32-byte nonce, so each element is 48 bytes on the wire: the seed's
+    # frame, then the nonce inline. Only a non-empty seed names a child.
     hi = args.skyward / "crates/skyward-binder/src/hidl.rs"
     text = hi.read_text()
-    old = """            children.push((seed_at, seed.len(), at));"""
-    new = """            if !seed.is_empty() { children.push((seed_at, seed.len(), at)); }"""
-    if old in text:
-        text = text.replace(old, new, 1)
-    elif "if !seed.is_empty() { children.push" not in text:
-        raise SystemExit(f"{hi}: HMAC seed child not found")
-    old = """            children.push((nonce_at, nonce.len(), at + NONCE_OFFSET));"""
-    new = """            if !nonce.is_empty() { children.push((nonce_at, nonce.len(), at + NONCE_OFFSET)); }"""
-    if old in text:
-        text = text.replace(old, new, 1)
-    elif "if !nonce.is_empty() { children.push" not in text:
-        raise SystemExit(f"{hi}: HMAC nonce child not found")
-    hi.write_text(text)
+    start = text.index("    pub fn hmac_parameters")
+    end = text.index("    /// Text, which is a run of bytes", start)
+    marshalling = '''    pub fn hmac_parameters(&mut self, params: &[(Vec<u8>, Vec<u8>)]) {
+        const ELEMENT_BYTES: usize = 48;
+        const NONCE_OFFSET: usize = 16;
+        let mut body = vec![0u8; params.len() * ELEMENT_BYTES];
+        let mut children = Vec::new();
+        for (i, (seed, nonce)) in params.iter().enumerate() {
+            let at = i * ELEMENT_BYTES;
+            let seed_at = self.keep(seed.clone());
+            body[at..at + 8].copy_from_slice(&seed_at.to_le_bytes());
+            body[at + 8..at + 12].copy_from_slice(&(seed.len() as u32).to_le_bytes());
+            if !seed.is_empty() {
+                children.push((seed_at, seed.len(), at));
+            }
+            let nonce = &nonce[..nonce.len().min(32)];
+            body[at + NONCE_OFFSET..at + NONCE_OFFSET + nonce.len()].copy_from_slice(nonce);
+        }
+        let body_at = self.keep(body);
+        let body_len = params.len() * ELEMENT_BYTES;
+        let mut frame = Vec::with_capacity(FRAME_BYTES);
+        frame.extend_from_slice(&body_at.to_le_bytes());
+        frame.extend_from_slice(&(params.len() as u32).to_le_bytes());
+        frame.extend_from_slice(&[0; 4]);
+        let frame_at = self.keep(frame);
+        let frame_address = self.address(frame_at, FRAME_BYTES, None, 0);
+        let array_address = self.address(body_at, body_len, Some(frame_address), 0);
+        for (bytes_at, bytes_len, offset) in children {
+            self.address(bytes_at, bytes_len, Some(array_address), offset);
+        }
+    }
+
+'''
+    hi.write_text(text[:start] + marshalling + text[end:])
 
     # The d1x hidl.rs implements Payload::nested, which the v0.5.0 trait does
     # not declare, and the driver uses it to send nested buffers as SG. Add
