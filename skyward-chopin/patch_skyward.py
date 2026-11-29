@@ -208,7 +208,309 @@ fn ensure_binder_nodes() {
     if old not in text:
         raise SystemExit(f"{inp}: keys line not found")
     inp.write_text(text.replace(old, new))
-    print("patched ui.rs, surface.rs and input.rs")
+
+    # chopin (and other MTK phones) describe a HIDL Keymaster 4.0 instead of
+    # an AIDL KeyMint. Skyward's discovery asserted an AIDL KeyMint and gave
+    # up on the whole key bring-up, so hwservicemanager, gatekeeper and the
+    # keymaster service never started. Accept either kind, AIDL first.
+    pse = args.skyward / "crates/skyward-programs/src/secure.rs"
+    text = pse.read_text()
+    old = 'const KEYS: &str = "android.hardware.security.keymint.IKeyMintDevice/default";'
+    new = ('const KEYS: (&str, &str) = ("android.hardware.security.keymint", "IKeyMintDevice");\n'
+           'const KEYS_HIDL: (&str, &str) = ("android.hardware.keymaster", "IKeymasterDevice");')
+    if old not in text:
+        raise SystemExit(f"{pse}: KEYS constant not found")
+    text = text.replace(old, new, 1)
+
+    old = 'const KEY_PACKAGES: [&str; 3] = ["android.hardware.security.keymint", "android.hardware.security.secureclock", "android.hardware.security.sharedsecret"];'
+    new = 'const KEY_PACKAGES: [&str; 4] = ["android.hardware.security.keymint", "android.hardware.security.secureclock", "android.hardware.security.sharedsecret", "android.hardware.keymaster"];'
+    if old not in text:
+        raise SystemExit(f"{pse}: KEY_PACKAGES not found")
+    text = text.replace(old, new, 1)
+
+    start_marker = "pub fn steps(phone: &Phone) -> Result<Vec<Step>> {"
+    end_marker = "\n    Ok(out)\n}\n"
+    start = text.index(start_marker)
+    end = text.index(end_marker, start) + len(end_marker)
+    new_steps = '''pub fn steps(phone: &Phone) -> Result<Vec<Step>> {
+    let mut out = Vec::new();
+    let start = |out: &mut Vec<Step>, started: Started| out.push(Step::Start(Box::new(started)));
+    if let Some(listeners) = named(phone, LISTENERS)? {
+        start(&mut out, started(phone, listeners, Ready::Property(LISTENERS_READY), Vec::new()));
+    }
+    for opener in OPENERS {
+        if let Some(program) = named(phone, opener)? {
+            start(&mut out, started(phone, program, Ready::Nothing, Vec::new()));
+        }
+    }
+
+    // The key service is AIDL KeyMint on some phones and HIDL Keymaster 4.0
+    // on others, MTK ones among them. Take whichever the phone describes.
+    let (keys, keys_kind) = offered(phone, KEYS)
+        .or_else(|| offered(phone, KEYS_HIDL))
+        .context("the phone describes no key service")?;
+    let (credentials, credentials_kind) = offered(phone, CREDENTIALS).context("the phone describes no credential service")?;
+    let (boot, boot_kind) = offered(phone, BOOT).context("the phone describes no boot control")?;
+    let ready = |name: String, kind: Kind| match kind {
+        Kind::Aidl => Ready::Service(name),
+        Kind::Hidl => Ready::HardwareService(name),
+    };
+
+    // A HIDL service cannot register until the directory for hardware
+    // services is up, so it goes before the key service as well as the
+    // credential and boot services.
+    if credentials_kind == Kind::Hidl || boot_kind == Kind::Hidl || keys_kind == Kind::Hidl {
+        let directory = phone
+            .programs
+            .iter()
+            .find(|p| p.name == HARDWARE_DIRECTORY && phone.carries(p))
+            .context("the phone has hardware services of the older kind, and no directory for them among the programs its scripts name")?;
+        start(&mut out, started(phone, directory, Ready::Property(HARDWARE_DIRECTORY_READY), Vec::new()));
+    }
+
+    let keys_program = behind(phone, "the key service", &keys, |file| {
+        (file.contains("keymint") || file.contains("keymaster")) && !file.contains("strongbox")
+    })?;
+    let with_keys = |d: &Described| d.instance == INSTANCE && KEY_PACKAGES.contains(&d.package.as_str());
+    start(&mut out, started(phone, keys_program, ready(keys.clone(), keys_kind), besides(phone, keys_program, &keys, with_keys)));
+
+    let alone = |_: &Described| false;
+    let program = behind(phone, "the credential service", &credentials, |file| file.contains("gatekeeper"))?;
+    let registers = besides(phone, program, &credentials, alone);
+    start(&mut out, started(phone, program, ready(credentials, credentials_kind), registers));
+
+    if described(phone, Kind::Aidl, WEAVER).is_some() {
+        out.extend(weaver(phone)?);
+    }
+
+    let program = behind(phone, "the boot control", &boot, |file| file.starts_with(BOOT.0))?;
+    let registers = besides(phone, program, &boot, alone);
+    start(&mut out, started(phone, program, ready(boot, boot_kind), registers));
+    Ok(out)
+}
+'''
+    text = text[:start] + new_steps + text[end:]
+    pse.write_text(text)
+
+    # MTK/HyperOS marks its FBE key directories with a "stretching" file
+    # whose contents are just "nopassword" rather than a real scrypt
+    # stretching record. Skyward refuses any key directory that has the
+    # file, which would stop the data key being read before the key service
+    # is even asked. Read such a key as the ordinary layout instead.
+    ks = args.skyward / "crates/skyward-crypto/src/keystore.rs"
+    text = ks.read_text()
+    old = """        if dir.join(FN_STRETCHING).exists() {
+            bail!("{} was written by an Android too old for Skyward to read", dir.display());
+        }"""
+    if old not in text:
+        raise SystemExit(f"{ks}: stretching check not found")
+    text = text.replace(old, "", 1)
+    ks.write_text(text)
+
+    # ---- Full HIDL Keymaster 4.0 support, adapted from the skyward-d1x
+    # port (a real MediaTek Dimensity device). Copy in the two self-contained
+    # files: the HIDL wire helpers and the keymaster 4.0 client.
+    here = Path(__file__).resolve().parent
+    d1x = here / "d1x"
+    hidl_dst = d1x / "crates_skyward-binder_src_hidl.rs"
+    keym_dst = d1x / "crates_skyward-crypto_src_keymaster4.rs"
+    if not (hidl_dst.is_file() and keym_dst.is_file()):
+        # The reference files come from the skyward-d1x port of a real MTK
+        # Dimensity phone. Fetch them from a pinned commit when they are not
+        # vendored next to this script.
+        import subprocess
+        import tempfile
+        import tarfile
+        import os
+        commit = "a5b840b462efbefed101089e456ef6a6f2f72c0d"
+        url = f"https://codeload.github.com/mcajun87/skyward-d1x/tar.gz/{commit}"
+        with tempfile.TemporaryDirectory() as td:
+            tgz = os.path.join(td, "d1x.tgz")
+            subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", tgz, url], check=True)
+            with tarfile.open(tgz, "r:gz") as tf:
+                root = tf.getnames()[0].split("/")[0]
+                wanted = {
+                    f"{root}/crates/skyward-binder/src/hidl.rs": hidl_dst,
+                    f"{root}/crates/skyward-crypto/src/keymaster4.rs": keym_dst,
+                }
+                d1x.mkdir(parents=True, exist_ok=True)
+                for member, dest in wanted.items():
+                    data = tf.extractfile(member).read()
+                    dest.write_bytes(data)
+    (args.skyward / "crates/skyward-binder/src/hidl.rs").write_bytes(hidl_dst.read_bytes())
+    (args.skyward / "crates/skyward-crypto/src/keymaster4.rs").write_bytes(keym_dst.read_bytes())
+
+    # The d1x hidl.rs implements Payload::nested, which the v0.5.0 trait does
+    # not declare, and the driver uses it to send nested buffers as SG. Add
+    # both, matching the upstream 0.5.1 change.
+    pc = args.skyward / "crates/skyward-binder/src/parcel.rs"
+    text = pc.read_text()
+    if "fn nested(&self)" not in text:
+        old = """    fn pointed(&self) -> u64 {
+        0
+    }
+}"""
+        new = """    fn pointed(&self) -> u64 {
+        0
+    }
+
+    /// Whether any address points inside another one, which the driver
+    /// needs told apart from a plain buffer.
+    fn nested(&self) -> bool {
+        false
+    }
+}"""
+        if old not in text:
+            raise SystemExit(f"{pc}: Payload trait tail not found")
+        text = text.replace(old, new, 1)
+        pc.write_text(text)
+
+    dv = args.skyward / "crates/skyward-binder/src/driver.rs"
+    text = dv.read_text()
+    old = """        let mut write = match addresses.is_empty() {
+            true => BC_TRANSACTION.to_ne_bytes().to_vec(),
+            false => BC_TRANSACTION_SG.to_ne_bytes().to_vec(),
+        };
+        write.extend_from_slice(bytes_of(&td));
+        if !addresses.is_empty() {
+            write.extend_from_slice(&data.pointed().to_ne_bytes());
+        }"""
+    new = """        let mut write = match data.nested() {
+            true => BC_TRANSACTION_SG.to_ne_bytes().to_vec(),
+            false => BC_TRANSACTION.to_ne_bytes().to_vec(),
+        };
+        write.extend_from_slice(bytes_of(&td));
+        if data.nested() {
+            write.extend_from_slice(&data.pointed().to_ne_bytes());
+        }"""
+    if old not in text:
+        raise SystemExit(f"{dv}: transact buffer block not found")
+    dv.write_text(text.replace(old, new, 1))
+
+    km = args.skyward / "crates/skyward-crypto/src/keymint.rs"
+    text = km.read_text()
+    text = text.replace("use anyhow::{Context, Result};", "use anyhow::{bail, Context, Result};", 1)
+    if "pub enum KeyService" not in text:
+        service_enum = r'''
+
+/// The phone's key service, whichever interface the vendor serves. Newer
+/// phones register KeyMint in the service directory; MTK phones register
+/// keymaster 4.0 in the hardware directory only, so opening data has to use
+/// that just as it uses KeyMint.
+pub enum KeyService<'a> {
+    Aidl(KeyMint<'a>),
+    Hidl(crate::keymaster4::Keymaster<'a>),
+}
+
+impl<'a> KeyService<'a> {
+    pub fn open(hardware: &'a Binder) -> Result<KeyService<'a>> {
+        // Try the hardware directory's keymaster first: an MTK phone serves
+        // only that one, and a KeyMint phone has no keymaster 4.0 to find.
+        match crate::keymaster4::Keymaster::open(hardware) {
+            Ok(service) => Ok(KeyService::Hidl(service)),
+            Err(hidl) => match KeyMint::open(hardware) {
+                Ok(service) => Ok(KeyService::Aidl(service)),
+                Err(aidl) => bail!("neither key service answers: keymaster 4.0 ({hidl:#}); KeyMint ({aidl:#})"),
+            },
+        }
+    }
+
+    pub fn authorizations(&self, key_blob: &[u8], app_id: &[u8]) -> Result<Vec<(i32, i64)>> {
+        match self {
+            KeyService::Aidl(service) => service.authorizations(key_blob, app_id),
+            KeyService::Hidl(service) => service.authorizations(key_blob, app_id),
+        }
+    }
+
+    pub fn gcm_decrypt(&self, key_blob: &[u8], app_id: &[u8], nonce: &[u8], body: &[u8], note: Option<&Token>) -> Result<Vec<u8>> {
+        match self {
+            KeyService::Aidl(service) => service.gcm_decrypt(key_blob, app_id, nonce, body, note),
+            KeyService::Hidl(service) => service.gcm_decrypt_with_token(key_blob, app_id, nonce, body, note),
+        }
+    }
+
+    pub fn usable(&self, key_blob: &[u8], app_id: &[u8]) -> Result<()> {
+        match self {
+            KeyService::Aidl(service) => service.usable(key_blob, app_id),
+            KeyService::Hidl(service) => service.usable(key_blob, app_id),
+        }
+    }
+
+    pub fn ephemeral_storage_key(&self, key: &[u8]) -> Result<Vec<u8>> {
+        match self {
+            KeyService::Aidl(service) => service.ephemeral_storage_key(key),
+            KeyService::Hidl(service) => service.export_raw(key, &[], &[]).context(
+                "keymaster 4.0 has no convertStorageKeyToEphemeral; export the storage key instead"
+            ),
+        }
+    }
+}
+'''
+        text = text.rstrip() + "\n" + service_enum
+        km.write_text(text)
+
+    # Register the new module and the new Decryptor impl.
+    cl = args.skyward / "crates/skyward-crypto/src/lib.rs"
+    text = cl.read_text()
+    if "pub mod keymaster4;" not in text:
+        text = text.replace("pub mod keymint;", "pub mod keymaster4;\npub mod keymint;", 1)
+    if "impl keystore::Decryptor for keymint::KeyService" not in text:
+        text += r'''
+
+#[cfg(target_os = "android")]
+impl keystore::Decryptor for keymint::KeyService<'_> {
+    fn gcm_decrypt(&self, key_blob: &[u8], app_id: &[u8], nonce: &[u8], body: &[u8]) -> anyhow::Result<Vec<u8>> {
+        keymint::KeyService::gcm_decrypt(self, key_blob, app_id, nonce, body, None)
+    }
+}
+'''
+    cl.write_text(text)
+
+    # data.rs uses the service type throughout; switch it to KeyService and
+    # open through the hardware driver.
+    da = args.skyward / "crates/skyward-crypto/src/data.rs"
+    text = da.read_text()
+    # Every KeyMint mention in data.rs becomes KeyService, as in the d1x port.
+    text = text.replace("KeyMint", "KeyService")
+    da.write_text(text)
+
+    # decrypt.rs: use KeyService instead of KeyMint, reached over hwbinder.
+    dec = args.skyward / "crates/skyward/src/decrypt.rs"
+    dec_text = dec.read_text()
+    dec_text = dec_text.replace("use skyward_crypto::keymint::KeyMint;", "use skyward_crypto::keymint::KeyService;")
+    dec_text = dec_text.replace("KeyMint", "KeyService")
+    # chopin has a separate hwbinder device; reach keymaster through it.
+    dec_text = dec_text.replace("let binder = Binder::open()?;", "let binder = Binder::hardware()?;")
+    dec.write_text(dec_text)
+
+    # main.rs: the two KeyMint::open call sites must open a KeyService. The
+    # Data subcommand's Option type is inferred, so only the open path and
+    # the explicit type in Keymint subcommand need editing.
+    mn = args.skyward / "crates/skyward/src/main.rs"
+    text = mn.read_text()
+    # Only the Data subcommand decrypts real keys; switch it to KeyService
+    # reached over hwbinder. Leave the Keymint info subcommand alone, as it
+    # reports the AIDL service and is only a diagnostic aid.
+    old = """            let binder = skyward_binder::driver::Binder::open()?;
+            // A partition the phone's table has encrypted in no way opens
+            // with no key service.
+            let service = match data::keyed()? {
+                true => Some(skyward_crypto::keymint::KeyMint::open(&binder)?),
+                false => None,
+            };"""
+    new = """            let binder = skyward_binder::driver::Binder::hardware()?;
+            // A partition the phone's table has encrypted in no way opens
+            // with no key service.
+            let service = match data::keyed()? {
+                true => Some(skyward_crypto::keymint::KeyService::open(&binder)?),
+                false => None,
+            };"""
+    if old not in text:
+        raise SystemExit(f"{mn}: Data key-service block not found")
+    text = text.replace(old, new, 1)
+    mn.write_text(text)
+
+    print("patched ui/surface/input/secure/keystore + HIDL keymaster 4.0")
 
 
 if __name__ == "__main__":
