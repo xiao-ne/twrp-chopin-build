@@ -640,6 +640,32 @@ impl keystore::Decryptor for keymint::KeyService<'_> {
     if old not in text:
         raise SystemExit(f"{mn}: Data key-service block not found")
     text = text.replace(old, new, 1)
+
+    # The keymint diagnostic subcommand drives the AIDL service, which this
+    # phone does not have. Point it at the HIDL keymaster and print the wire
+    # probes the client already carries, so a refused key can be told apart
+    # from a wrong parameter layout or a wrong application id.
+    start = text.index("        Cmd::Keymint { key, alias } => {")
+    end = text.index('        #[cfg(target_os = "android")]\n        Cmd::Gatekeeper', start)
+    diagnostic = '''        #[cfg(target_os = "android")]
+        Cmd::Keymint { key, .. } => {
+            let binder = skyward_binder::driver::Binder::hardware()?;
+            let service = skyward_crypto::keymaster4::Keymaster::open(&binder)?;
+            let blob = std::fs::read(key.join("keymaster_key_blob"))?;
+            println!("keymaster says: {:?}", service.hardware());
+            println!("authorizations: {:?}", service.authorizations(&blob, &[]));
+            print!("begin probes:\\n{}", service.probe_begin(&blob)?);
+            print!("layout probes:\\n{}", service.probe_layout(&blob)?);
+            print!("shape probes:\\n{}", service.probe_shapes(&blob)?);
+            print!("auth-shape probes:\\n{}", service.probe_auth_shapes(&blob)?);
+            let ids: Vec<(&str, &[u8])> = vec![("empty", &[]), ("nopassword", b"nopassword")];
+            print!("app-id probes:\\n{}", service.probe_app_ids(&blob, &ids)?);
+            println!("upgrade probe: {}", service.probe_upgrade(&blob)?);
+            println!("generate probe: {}", service.probe_generate()?);
+            Ok(())
+        }
+'''
+    text = text[:start] + diagnostic + text[end:]
     mn.write_text(text)
 
     print("patched ui/surface/input/secure/keystore + HIDL keymaster 4.0")
