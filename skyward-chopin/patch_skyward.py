@@ -610,6 +610,82 @@ fn ensure_binder_nodes() {
         raise SystemExit(f"{k4}: decrypt body not found")
     text = text.replace(old, new, 1)
 
+    # Keystore merges the key's own authorizations into `begin`. The three
+    # parameters vold names are only the ones added at use time; a backend
+    # that checks the whole set can refuse a short list as a bad blob.
+    old = """fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {"""
+    full_params = r'''fn full_params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {
+    let mut params = vec![
+        Param::enum_value(TAG_ALGORITHM, ALGORITHM_AES),
+        Param::integer(TAG_KEY_SIZE, 256),
+        Param::enum_value(TAG_BLOCK_MODE, BLOCK_MODE_GCM),
+        Param::enum_value(TAG_PADDING, PADDING_NONE),
+        Param::integer(TAG_MAC_LENGTH, 128),
+        Param::enum_value(TAG_NO_AUTH_REQUIRED, 1),
+    ];
+    if !app_id.is_empty() {
+        params.push(Param::blob(TAG_APPLICATION_ID, app_id));
+    }
+    params.push(Param::enum_value(TAG_PURPOSE, PURPOSE_DECRYPT));
+    params.push(Param::blob(TAG_NONCE, nonce));
+    params
+}
+
+fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
+    if old not in text:
+        raise SystemExit(f"{k4}: params function not found")
+    text = text.replace(old, full_params, 1)
+
+    old = """        let params = params(app_id, nonce);
+        let pairs: Vec<_> = params.into_iter().map(Param::into_pair).collect();
+        call.key_parameters(&pairs);"""
+    new = """        let params = if full { full_params(app_id, nonce) } else { params(app_id, nonce) };
+        let pairs: Vec<_> = params.into_iter().map(Param::into_pair).collect();
+        call.key_parameters(&pairs);"""
+    if old not in text:
+        raise SystemExit(f"{k4}: begin params line not found")
+    text = text.replace(old, new, 1)
+    text = text.replace("""    fn begin(
+        &self,
+        key_blob: &[u8],
+        app_id: &[u8],
+        nonce: &[u8],
+        note: Option<&crate::token::Token>,
+    ) -> Result<u64> {""", """    fn begin(
+        &self,
+        key_blob: &[u8],
+        app_id: &[u8],
+        nonce: &[u8],
+        note: Option<&crate::token::Token>,
+    ) -> Result<u64> {
+        self.begin_with(key_blob, app_id, nonce, note, false)
+    }
+
+    fn begin_with(
+        &self,
+        key_blob: &[u8],
+        app_id: &[u8],
+        nonce: &[u8],
+        note: Option<&crate::token::Token>,
+        full: bool,
+    ) -> Result<u64> {""", 1)
+    if "fn begin_with(" not in text:
+        raise SystemExit(f"{k4}: begin wrapper not inserted")
+    old = """        let handle = match handle {
+            Some(handle) => handle,
+            None => self.begin(key_blob, app_id, nonce, note)?,
+        };"""
+    new = """        let handle = match handle {
+            Some(handle) => handle,
+            None => match self.begin_with(key_blob, app_id, nonce, note, true) {
+                Ok(handle) => handle,
+                Err(_) => self.begin(key_blob, app_id, nonce, note)?,
+            },
+        };"""
+    if old not in text:
+        raise SystemExit(f"{k4}: decrypt fallback block not found")
+    text = text.replace(old, new, 1)
+
     start = text.index("    pub fn probe_upgrade(")
     end = text.index("    /// Whether the secure world will unwrap the key at all", start)
     upgrade_probe = '''    pub fn probe_upgrade(&self, key_blob: &[u8]) -> Result<String> {
@@ -679,6 +755,39 @@ fn ensure_binder_nodes() {
 
 '''
     text = text[:start] + upgrade_probe + text[end:]
+
+    # Print what each candidate parameter set does, so a refusal caused by a
+    # short authorization list can be told from a blob the TEE will not read.
+    start = text.index("    /// Ask for the key's authorizations with each candidate application id")
+    param_probe = '''    pub fn probe_param_sets(&self, key_blob: &[u8], app_id: &[u8]) -> Result<String> {
+        let nonce = [0x11u8; 12];
+        let mut said = String::new();
+        for (name, params) in [
+            ("minimal", params(app_id, &nonce)),
+            ("full", full_params(app_id, &nonce)),
+        ] {
+            let pairs: Vec<_> = params.into_iter().map(Param::into_pair).collect();
+            let mut call = Message::call(HARDWARE_SERVICE);
+            call.i32(PURPOSE_DECRYPT);
+            call.bytes(key_blob);
+            call.key_parameters(&pairs);
+            empty_auth_token(&mut call);
+            match self.device.transact(BEGIN, &call) {
+                Ok(reply) => {
+                    let mut read = Answer::new(reply.bytes());
+                    match read.status().and_then(|()| read.i32()) {
+                        Ok(error) => said.push_str(&format!("{name}: error {error}\\n")),
+                        Err(e) => said.push_str(&format!("{name}: {e:#}\\n")),
+                    }
+                }
+                Err(e) => said.push_str(&format!("{name}: {e:#}\\n")),
+            }
+        }
+        Ok(said)
+    }
+
+'''
+    text = text[:start] + param_probe + text[start:]
     k4.write_text(text)
 
     # A `HmacSharingParameters` is a seed vector followed by a fixed
@@ -909,6 +1018,10 @@ impl keystore::Decryptor for keymint::KeyService<'_> {
             print!("auth-shape probes:\\n{}", service.probe_auth_shapes(&blob)?);
             let ids: Vec<(&str, &[u8])> = vec![("empty", &[]), ("nopassword", b"nopassword")];
             print!("app-id probes:\\n{}", service.probe_app_ids(&blob, &ids)?);
+            let sec = std::fs::read(key.join("secdiscardable"))?;
+            let real = skyward_crypto::keystore::hash_with_prefix(b"Android secdiscardable SHA512", &sec);
+            print!("authorizations with real app-id: {:?}\\n", service.authorizations(&blob, &real));
+            print!("parameter-set probes:\\n{}", service.probe_param_sets(&blob, &real)?);
             println!("upgrade probe: {}", service.probe_upgrade(&blob)?);
             println!("generate probe: {}", service.probe_generate()?);
             Ok(())
