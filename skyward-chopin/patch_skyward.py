@@ -834,7 +834,7 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
                         Ok(error) => {
                             said.push_str(&format!("{name}: error {error}, reply {} bytes {head}\\n", raw.len()));
                             if error == 0 {
-                                match read.vector() {
+                                match read.pointed() {
                                     Ok(params) => match read.u64() {
                                         Ok(handle) => {
                                             said.push_str(&format!("  outParams {} bytes, handle {handle:#x}, abort {:?}\\n", params.len(), self.abort(handle)));
@@ -856,6 +856,39 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
 
 '''
     text = text[:start] + param_probe + text[start:]
+
+    # Replies carry a top-level vec as one address, not the frame and data
+    # pair used in a request. Reading two consumed the operation handle as
+    # another address and left `begin` with a handle of zero.
+    text = text.replace("""        let _params = read
+            .vector()
+            .context("read the parameters the decryption came back with")?;
+        read.u64().context("read the decryption's handle")""", """        let _params = read
+            .pointed()
+            .context("read the parameters the decryption came back with")?;
+        read.u64().context("read the decryption's handle")""", 1)
+    text = text.replace("""        let _params = read
+            .vector()
+            .context("read the parameters the decryption came back with")?;
+        Ok(read
+            .vector()
+            .context("read what the decryption gave back")?""", """        let _params = read
+            .pointed()
+            .context("read the parameters the decryption came back with")?;
+        Ok(read
+            .pointed()
+            .context("read what the decryption gave back")?""", 1)
+    text = text.replace("""        let _params = read
+            .vector()
+            .context("read the parameters the decryption came back with")?;
+        Ok(read
+            .vector()
+            .context("read what the decryption ended with")?""", """        let _params = read
+            .pointed()
+            .context("read the parameters the decryption came back with")?;
+        Ok(read
+            .pointed()
+            .context("read what the decryption ended with")?""", 1)
     k4.write_text(text)
 
     # A `HmacSharingParameters` is a seed vector followed by a fixed
