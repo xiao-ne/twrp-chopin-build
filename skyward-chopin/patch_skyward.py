@@ -903,6 +903,76 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
 
 '''
     text = text[:start] + handle_probe + text[start:]
+
+    # The secure world answers -38 to the nine-parameter list and -33 to the
+    # three-parameter list. Try the sets between them and report which one
+    # actually yields an operation handle that `update` accepts.
+    start = text.index("    /// Ask for the key's authorizations with each candidate application id")
+    matrix_probe = '''    pub fn probe_param_matrix(&self, key_blob: &[u8], app_id: &[u8]) -> Result<String> {
+        let nonce = [0x11u8; 12];
+        let mut said = String::new();
+        for kind in 0..8usize {
+            let mut v = vec![Param::integer(TAG_MAC_LENGTH, 128)];
+            if !app_id.is_empty() {
+                v.push(Param::blob(TAG_APPLICATION_ID, app_id));
+            }
+            v.push(Param::blob(TAG_NONCE, nonce));
+            match kind {
+                1 => v.push(Param::enum_value(TAG_NO_AUTH_REQUIRED, 0)),
+                2 => v.push(Param::enum_value(TAG_NO_AUTH_REQUIRED, 1)),
+                3 => v.push(Param::enum_value(TAG_PURPOSE, PURPOSE_DECRYPT)),
+                4 => { v.push(Param::enum_value(TAG_ALGORITHM, ALGORITHM_AES)); v.push(Param::integer(TAG_KEY_SIZE, 256)); }
+                5 => v.push(Param::enum_value(TAG_BLOCK_MODE, BLOCK_MODE_GCM)),
+                6 => v.push(Param::enum_value(TAG_PADDING, PADDING_NONE)),
+                _ => {}
+            }
+            let pairs: Vec<_> = v.into_iter().map(Param::into_pair).collect();
+            let mut open = Message::call(HARDWARE_SERVICE);
+            open.i32(PURPOSE_DECRYPT);
+            open.bytes(key_blob);
+            open.key_parameters(&pairs);
+            empty_auth_token(&mut open);
+            let reply = match self.device.transact(BEGIN, &open) {
+                Ok(reply) => reply,
+                Err(e) => { said.push_str(&format!("kind {kind}: begin {e:#}\\n")); continue; }
+            };
+            let raw = reply.bytes();
+            let error = {
+                let mut read = Answer::new(raw);
+                match read.status().and_then(|()| read.i32()) {
+                    Ok(error) => error,
+                    Err(e) => { said.push_str(&format!("kind {kind}: reply {e:#}\\n")); continue; }
+                }
+            };
+            let mut line = format!("kind {kind}: begin {error}, reply {} bytes", raw.len());
+            for off in [48usize, 88] {
+                if off + 8 > raw.len() { continue; }
+                let candidate = u64::from_le_bytes(raw[off..off + 8].try_into().expect("eight bytes"));
+                let mut call = Message::call(HARDWARE_SERVICE);
+                call.u64(candidate);
+                call.bytes(&[]);
+                call.bytes(&[0x44u8; 16]);
+                empty_auth_token(&mut call);
+                empty_verification_token(&mut call);
+                match self.device.transact(UPDATE, &call) {
+                    Ok(reply) => {
+                        let mut read = Answer::new(reply.bytes());
+                        match read.status().and_then(|()| read.i32()) {
+                            Ok(e) => line.push_str(&format!(" | off{off} {candidate:#x} -> {e}")),
+                            Err(e) => line.push_str(&format!(" | off{off} reply {e:#}")),
+                        }
+                    }
+                    Err(e) => line.push_str(&format!(" | off{off} {candidate:#x} -> {e:#}")),
+                }
+            }
+            said.push_str(&line);
+            said.push('\\n');
+        }
+        Ok(said)
+    }
+
+'''
+    text = text[:start] + matrix_probe + text[start:]
     param_probe = '''    pub fn probe_param_sets(&self, key_blob: &[u8], app_id: &[u8]) -> Result<String> {
         let nonce = [0x11u8; 12];
         let mut said = String::new();
@@ -1232,6 +1302,7 @@ impl keystore::Decryptor for keymint::KeyService<'_> {
             print!("update probes:\\n{}", service.probe_update(&blob, &real)?);
             print!("finish probes:\\n{}", service.probe_finish(&blob, &real)?);
             print!("handle probes:\\n{}", service.probe_handle(&blob, &real)?);
+            print!("param matrix:\\n{}", service.probe_param_matrix(&blob, &real)?);
             println!("upgrade probe: {}", service.probe_upgrade(&blob)?);
             println!("generate probe: {}", service.probe_generate()?);
             Ok(())
