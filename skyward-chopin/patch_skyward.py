@@ -759,6 +759,58 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
     # Print what each candidate parameter set does, so a refusal caused by a
     # short authorization list can be told from a blob the TEE will not read.
     start = text.index("    /// Ask for the key's authorizations with each candidate application id")
+    update_probe = '''    pub fn probe_update(&self, key_blob: &[u8], app_id: &[u8]) -> Result<String> {
+        let nonce = [0x22u8; 12];
+        let body = vec![0x33u8; 16];
+        let mut said = String::new();
+        for (name, mode) in [
+            ("current", 0), ("keyparams", 1), ("no-verify", 2),
+            ("no-tokens", 3), ("input-only", 4),
+        ] {
+            let pairs: Vec<_> = full_params(app_id, &nonce).into_iter().map(Param::into_pair).collect();
+            let mut open = Message::call(HARDWARE_SERVICE);
+            open.i32(PURPOSE_DECRYPT);
+            open.bytes(key_blob);
+            open.key_parameters(&pairs);
+            empty_auth_token(&mut open);
+            let reply = match self.device.transact(BEGIN, &open) {
+                Ok(reply) => reply,
+                Err(e) => { said.push_str(&format!("{name}: begin {e:#}\\n")); continue; }
+            };
+            let mut read = Answer::new(reply.bytes());
+            let handle = match read.status().and_then(|()| read.i32()) {
+                Ok(0) => {
+                    let _ = read.vector();
+                    match read.u64() { Ok(handle) => handle, Err(e) => { said.push_str(&format!("{name}: handle {e:#}\\n")); continue; } }
+                }
+                Ok(error) => { said.push_str(&format!("{name}: begin error {error}\\n")); continue; }
+                Err(e) => { said.push_str(&format!("{name}: begin reply {e:#}\\n")); continue; }
+            };
+            let mut call = Message::call(HARDWARE_SERVICE);
+            call.u64(handle);
+            match mode {
+                1 => { call.key_parameters(&[]); call.bytes(&body); empty_auth_token(&mut call); empty_verification_token(&mut call); }
+                2 => { call.bytes(&[]); call.bytes(&body); empty_auth_token(&mut call); }
+                3 => { call.bytes(&[]); call.bytes(&body); }
+                _ => { call.bytes(&[]); call.bytes(&body); empty_auth_token(&mut call); empty_verification_token(&mut call); }
+            }
+            match self.device.transact(UPDATE, &call) {
+                Ok(reply) => {
+                    let mut read = Answer::new(reply.bytes());
+                    match read.status().and_then(|()| read.i32()) {
+                        Ok(error) => said.push_str(&format!("{name}: update error {error}\\n")),
+                        Err(e) => said.push_str(&format!("{name}: update reply {e:#}\\n")),
+                    }
+                }
+                Err(e) => said.push_str(&format!("{name}: update {e:#}\\n")),
+            }
+            let _ = self.abort(handle);
+        }
+        Ok(said)
+    }
+
+'''
+    text = text[:start] + update_probe + text[start:]
     param_probe = '''    pub fn probe_param_sets(&self, key_blob: &[u8], app_id: &[u8]) -> Result<String> {
         let nonce = [0x11u8; 12];
         let mut said = String::new();
@@ -1037,6 +1089,7 @@ impl keystore::Decryptor for keymint::KeyService<'_> {
             let real = skyward_crypto::keystore::hash_with_prefix(b"Android secdiscardable SHA512", &sec);
             print!("authorizations with real app-id: {:?}\\n", service.authorizations(&blob, &real));
             print!("parameter-set probes:\\n{}", service.probe_param_sets(&blob, &real)?);
+            print!("update probes:\\n{}", service.probe_update(&blob, &real)?);
             println!("upgrade probe: {}", service.probe_upgrade(&blob)?);
             println!("generate probe: {}", service.probe_generate()?);
             Ok(())
