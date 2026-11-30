@@ -916,7 +916,7 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
             if !app_id.is_empty() {
                 v.push(Param::blob(TAG_APPLICATION_ID, app_id));
             }
-            v.push(Param::blob(TAG_NONCE, nonce));
+            v.push(Param::blob(TAG_NONCE, &nonce));
             match kind {
                 1 => v.push(Param::enum_value(TAG_NO_AUTH_REQUIRED, 0)),
                 2 => v.push(Param::enum_value(TAG_NO_AUTH_REQUIRED, 1)),
