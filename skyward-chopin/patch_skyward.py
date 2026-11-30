@@ -580,9 +580,10 @@ fn ensure_binder_nodes() {
             Some(handle) => handle,
             None => self.begin(key_blob, app_id, nonce, note)?,
         };
-        let mut out = self.update(handle, body)?;
-        out.extend_from_slice(&self.finish(handle, &[])?);
-        Ok(out)
+        // GCM accepts the whole ciphertext, tag included, in one `finish`.
+        // Going through `update` makes this phone's binder driver reject the
+        // transaction with EINVAL before the HAL ever sees it.
+        Ok(self.finish(handle, body)?)
     }
 
     /// The newer blob the key service returns when the stored one was
