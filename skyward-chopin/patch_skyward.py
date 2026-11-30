@@ -830,6 +830,21 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
 '''
     hi.write_text(text[:start] + marshalling + text[end:])
 
+    # An empty hidl_vec is a null pointer with a zero count. Rust's empty
+    # slice has a non-null dangling address, which the binder driver rejects
+    # with EINVAL when `update` sends an empty parameter list.
+    hi_text = hi.read_text()
+    old = """    fn keep(&mut self, bytes: Vec<u8>) -> u64 {
+        let bytes = bytes.into_boxed_slice();"""
+    new = """    fn keep(&mut self, bytes: Vec<u8>) -> u64 {
+        if bytes.is_empty() {
+            return 0;
+        }
+        let bytes = bytes.into_boxed_slice();"""
+    if old not in hi_text:
+        raise SystemExit(f"{hi}: keep function not found")
+    hi.write_text(hi_text.replace(old, new, 1))
+
     # The d1x hidl.rs implements Payload::nested, which the v0.5.0 trait does
     # not declare, and the driver uses it to send nested buffers as SG. Add
     # both, matching the upstream 0.5.1 change.
