@@ -863,6 +863,46 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
 
 '''
     text = text[:start] + update_probe + text[start:]
+    start = text.index("    /// Ask for the key's authorizations with each candidate application id")
+    handle_probe = '''    pub fn probe_handle(&self, key_blob: &[u8], app_id: &[u8]) -> Result<String> {
+        let nonce = [0x22u8; 12];
+        let pairs: Vec<_> = full_params(app_id, &nonce).into_iter().map(Param::into_pair).collect();
+        let mut said = String::new();
+        for off in [8usize, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88] {
+            let mut open = Message::call(HARDWARE_SERVICE);
+            open.i32(PURPOSE_DECRYPT);
+            open.bytes(key_blob);
+            open.key_parameters(&pairs);
+            empty_auth_token(&mut open);
+            let reply = match self.device.transact(BEGIN, &open) {
+                Ok(reply) => reply,
+                Err(e) => { said.push_str(&format!("off {off}: begin {e:#}\\n")); continue; }
+            };
+            let raw = reply.bytes();
+            if off + 8 > raw.len() { continue; }
+            let candidate = u64::from_le_bytes(raw[off..off + 8].try_into().expect("eight bytes"));
+            let mut call = Message::call(HARDWARE_SERVICE);
+            call.u64(candidate);
+            call.bytes(&[]);
+            call.bytes(&[0x44u8; 16]);
+            empty_auth_token(&mut call);
+            empty_verification_token(&mut call);
+            match self.device.transact(UPDATE, &call) {
+                Ok(reply) => {
+                    let mut read = Answer::new(reply.bytes());
+                    match read.status().and_then(|()| read.i32()) {
+                        Ok(error) => said.push_str(&format!("off {off} ({candidate:#x}): update error {error}\\n")),
+                        Err(e) => said.push_str(&format!("off {off} ({candidate:#x}): update reply {e:#}\\n")),
+                    }
+                }
+                Err(e) => said.push_str(&format!("off {off} ({candidate:#x}): update {e:#}\\n")),
+            }
+        }
+        Ok(said)
+    }
+
+'''
+    text = text[:start] + handle_probe + text[start:]
     param_probe = '''    pub fn probe_param_sets(&self, key_blob: &[u8], app_id: &[u8]) -> Result<String> {
         let nonce = [0x11u8; 12];
         let mut said = String::new();
@@ -1191,6 +1231,7 @@ impl keystore::Decryptor for keymint::KeyService<'_> {
             print!("parameter-set probes:\\n{}", service.probe_param_sets(&blob, &real)?);
             print!("update probes:\\n{}", service.probe_update(&blob, &real)?);
             print!("finish probes:\\n{}", service.probe_finish(&blob, &real)?);
+            print!("handle probes:\\n{}", service.probe_handle(&blob, &real)?);
             println!("upgrade probe: {}", service.probe_upgrade(&blob)?);
             println!("generate probe: {}", service.probe_generate()?);
             Ok(())
