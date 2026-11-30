@@ -827,9 +827,24 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
             empty_auth_token(&mut call);
             match self.device.transact(BEGIN, &call) {
                 Ok(reply) => {
-                    let mut read = Answer::new(reply.bytes());
+                    let raw = reply.bytes();
+                    let head = raw.iter().take(96).map(|b| format!("{b:02x}")).collect::<Vec<_>>().join("");
+                    let mut read = Answer::new(raw);
                     match read.status().and_then(|()| read.i32()) {
-                        Ok(error) => said.push_str(&format!("{name}: error {error}\\n")),
+                        Ok(error) => {
+                            said.push_str(&format!("{name}: error {error}, reply {} bytes {head}\\n", raw.len()));
+                            if error == 0 {
+                                match read.vector() {
+                                    Ok(params) => match read.u64() {
+                                        Ok(handle) => {
+                                            said.push_str(&format!("  outParams {} bytes, handle {handle:#x}, abort {:?}\\n", params.len(), self.abort(handle)));
+                                        }
+                                        Err(e) => said.push_str(&format!("  handle {e:#}\\n")),
+                                    },
+                                    Err(e) => said.push_str(&format!("  outParams {e:#}\\n")),
+                                }
+                            }
+                        }
                         Err(e) => said.push_str(&format!("{name}: {e:#}\\n")),
                     }
                 }
