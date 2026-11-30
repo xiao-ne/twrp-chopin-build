@@ -536,6 +536,149 @@ fn ensure_binder_nodes() {
         text = text.replace(old, "        let _ = (seed, nonce, COMPUTE_SHARED_HMAC);", 1)
     elif "let _ = (seed, nonce, COMPUTE_SHARED_HMAC);" not in text:
         raise SystemExit(f"{k4}: compute shared HMAC not found")
+
+    # AOSP finishes the HMAC agreement here. The secure world on this phone
+    # rejects our element layout with a driver error, and the agreement is not
+    # needed to use a key that was written without a password, so send it but
+    # never let its answer stop the decryption.
+    shared = """        let mut call = Message::call(HARDWARE_SERVICE);
+        call.hmac_parameters(&[(seed, nonce)]);
+        match self.device.transact(COMPUTE_SHARED_HMAC, &call) {
+            Ok(reply) => {
+                let mut read = Answer::new(reply.bytes());
+                let _ = read.status();
+                match read.i32() {
+                    Ok(0) => { let _ = read.vector(); }
+                    Ok(error) => println!("shared HMAC was not computed: {error}"),
+                    Err(e) => println!("shared HMAC reply could not be read: {e:#}"),
+                }
+            }
+            Err(e) => println!("shared HMAC was not sent: {e:#}"),
+        }"""
+    text = text.replace("        let _ = (seed, nonce, COMPUTE_SHARED_HMAC);", shared, 1)
+    if "let _ = (seed, nonce, COMPUTE_SHARED_HMAC);" in text:
+        raise SystemExit(f"{k4}: compute shared HMAC was left disabled")
+
+    # Keystore strips the eight bytes it puts in front of a hardware key before
+    # it calls the key service, and upgrades a blob written by an older boot.
+    # Going straight to `begin` with the file's bytes asks the secure world to
+    # parse keystore's marker and is refused as an invalid blob.
+    old = """        let handle = self.begin(key_blob, app_id, nonce, note)?;
+        let mut out = self.update(handle, body)?;
+        out.extend_from_slice(&self.finish(handle, &[])?);
+        Ok(out)
+    }
+"""
+    new = """        let stripped = key_blob.strip_prefix(b"pKMblob\\0").unwrap_or(key_blob);
+        let mut handle = self.begin(stripped, app_id, nonce, note).ok();
+        if handle.is_none() {
+            if let Some(upgraded) = self.upgrade(stripped)? {
+                handle = self.begin(&upgraded, app_id, nonce, note).ok();
+            }
+        }
+        let handle = match handle {
+            Some(handle) => handle,
+            None => self.begin(key_blob, app_id, nonce, note)?,
+        };
+        let mut out = self.update(handle, body)?;
+        out.extend_from_slice(&self.finish(handle, &[])?);
+        Ok(out)
+    }
+
+    /// The newer blob the key service returns when the stored one was
+    /// written under older patch levels. Keystore does this on the phone;
+    /// recovery has to do it for itself.
+    fn upgrade(&self, key_blob: &[u8]) -> Result<Option<Vec<u8>>> {
+        let mut call = Message::call(HARDWARE_SERVICE);
+        call.bytes(key_blob);
+        call.key_parameters(&[]);
+        let reply = match self.device.transact(12, &call) {
+            Ok(reply) => reply,
+            Err(_) => return Ok(None),
+        };
+        let mut read = Answer::new(reply.bytes());
+        if read.status().is_err() {
+            return Ok(None);
+        }
+        Ok(match read.i32() {
+            Ok(0) => read.vector().ok().map(|v| v.to_vec()).filter(|v| !v.is_empty()),
+            _ => None,
+        })
+    }
+"""
+    if old not in text:
+        raise SystemExit(f"{k4}: decrypt body not found")
+    text = text.replace(old, new, 1)
+
+    start = text.index("    pub fn probe_upgrade(")
+    end = text.index("    /// Whether the secure world will unwrap the key at all", start)
+    upgrade_probe = '''    pub fn probe_upgrade(&self, key_blob: &[u8]) -> Result<String> {
+        let mut shapes: Vec<(&str, &[u8])> = vec![("full", key_blob)];
+        if let Some(rest) = key_blob.strip_prefix(b"pKMblob\\0") {
+            shapes.push(("no-magic", rest));
+            if rest.len() >= 8 {
+                shapes.push(("strip16", &rest[8..]));
+            }
+        }
+        let nonce = [0u8; 12];
+        let pairs: Vec<_> = params(&[], &nonce).into_iter().map(Param::into_pair).collect();
+        let mut said = String::new();
+        for (name, shape) in shapes {
+            let mut call = Message::call(HARDWARE_SERVICE);
+            call.bytes(shape);
+            call.key_parameters(&[]);
+            match self.device.transact(12, &call) {
+                Ok(reply) => {
+                    let mut read = Answer::new(reply.bytes());
+                    match read.status().and_then(|()| read.i32()) {
+                        Ok(error) => {
+                            let blob = if error == 0 {
+                                read.vector().map(|v| v.to_vec()).unwrap_or_default()
+                            } else {
+                                Vec::new()
+                            };
+                            said.push_str(&format!(
+                                "upgrade {name} ({} bytes): error {error}, {} bytes back\\n",
+                                shape.len(),
+                                blob.len()
+                            ));
+                            if error == 0 && !blob.is_empty() {
+                                let mut open = Message::call(HARDWARE_SERVICE);
+                                open.i32(PURPOSE_DECRYPT);
+                                open.bytes(&blob);
+                                open.key_parameters(&pairs);
+                                empty_auth_token(&mut open);
+                                match self.device.transact(BEGIN, &open) {
+                                    Ok(reply) => {
+                                        let raw = reply.bytes();
+                                        let head = raw
+                                            .iter()
+                                            .take(16)
+                                            .map(|b| format!("{b:02x}"))
+                                            .collect::<Vec<_>>()
+                                            .join("");
+                                        said.push_str(&format!(
+                                            "  begin on upgraded blob: reply {} bytes {head}\\n",
+                                            raw.len()
+                                        ));
+                                    }
+                                    Err(e) => said.push_str(&format!(
+                                        "  begin on upgraded blob: {e:#}\\n"
+                                    )),
+                                }
+                            }
+                        }
+                        Err(e) => said.push_str(&format!("upgrade {name}: {e:#}\\n")),
+                    }
+                }
+                Err(e) => said.push_str(&format!("upgrade {name}: {e:#}\\n")),
+            }
+        }
+        Ok(said)
+    }
+
+'''
+    text = text[:start] + upgrade_probe + text[end:]
     k4.write_text(text)
 
     # A `HmacSharingParameters` is a seed vector followed by a fixed
