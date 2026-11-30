@@ -864,6 +864,52 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
 '''
     text = text[:start] + update_probe + text[start:]
     start = text.index("    /// Ask for the key's authorizations with each candidate application id")
+    buffer_probe = '''    pub fn probe_buffer_style(&self, key_blob: &[u8], app_id: &[u8]) -> Result<String> {
+        let mut said = String::new();
+        let nonce = [0x11u8; 12];
+        let pairs: Vec<_> = params(app_id, &nonce).into_iter().map(Param::into_pair).collect();
+        for (name, stripped) in [("full", false), ("stripped", true)] {
+            let blob = if stripped { key_blob.strip_prefix(b"pKMblob\\0").unwrap_or(key_blob) } else { key_blob };
+            let mut call = Message::call(HARDWARE_SERVICE);
+            call.buffer(blob);
+            call.buffer(app_id);
+            call.buffer(&[]);
+            match self.device.transact(GET_KEY_CHARACTERISTICS, &call) {
+                Ok(reply) => {
+                    let raw = reply.bytes();
+                    let head = raw.iter().take(40).map(|b| format!("{b:02x}")).collect::<Vec<_>>().join("");
+                    let mut read = Answer::new(raw);
+                    match read.status().and_then(|()| read.i32()) {
+                        Ok(error) => said.push_str(&format!("{name} chars: error {error}, {} bytes {head}\\n", raw.len())),
+                        Err(e) => said.push_str(&format!("{name} chars: reply {e:#}, {} bytes {head}\\n", raw.len())),
+                    }
+                }
+                Err(e) => said.push_str(&format!("{name} chars: {e:#}\\n")),
+            }
+            let mut open = Message::call(HARDWARE_SERVICE);
+            open.i32(PURPOSE_DECRYPT);
+            open.buffer(blob);
+            open.key_parameters(&pairs);
+            empty_auth_token(&mut open);
+            match self.device.transact(BEGIN, &open) {
+                Ok(reply) => {
+                    let raw = reply.bytes();
+                    let head = raw.iter().take(48).map(|b| format!("{b:02x}")).collect::<Vec<_>>().join("");
+                    let mut read = Answer::new(raw);
+                    match read.status().and_then(|()| read.i32()) {
+                        Ok(error) => said.push_str(&format!("{name} begin: error {error}, {} bytes {head}\\n", raw.len())),
+                        Err(e) => said.push_str(&format!("{name} begin: reply {e:#}, {} bytes {head}\\n", raw.len())),
+                    }
+                }
+                Err(e) => said.push_str(&format!("{name} begin: {e:#}\\n")),
+            }
+        }
+        Ok(said)
+    }
+
+'''
+    text = text[:start] + buffer_probe + text[start:]
+    start = text.index("    /// Ask for the key's authorizations with each candidate application id")
     handle_probe = '''    pub fn probe_handle(&self, key_blob: &[u8], app_id: &[u8]) -> Result<String> {
         let nonce = [0x22u8; 12];
         let pairs: Vec<_> = full_params(app_id, &nonce).into_iter().map(Param::into_pair).collect();
@@ -1301,6 +1347,7 @@ impl keystore::Decryptor for keymint::KeyService<'_> {
             print!("parameter-set probes:\\n{}", service.probe_param_sets(&blob, &real)?);
             print!("update probes:\\n{}", service.probe_update(&blob, &real)?);
             print!("finish probes:\\n{}", service.probe_finish(&blob, &real)?);
+            print!("buffer-style probes:\\n{}", service.probe_buffer_style(&blob, &real)?);
             print!("handle probes:\\n{}", service.probe_handle(&blob, &real)?);
             print!("param matrix:\\n{}", service.probe_param_matrix(&blob, &real)?);
             println!("upgrade probe: {}", service.probe_upgrade(&blob)?);
