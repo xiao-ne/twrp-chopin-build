@@ -570,15 +570,15 @@ fn ensure_binder_nodes() {
     }
 """
     new = """        let stripped = key_blob.strip_prefix(b"pKMblob\\0").unwrap_or(key_blob);
-        let mut handle = self.begin(stripped, app_id, nonce, note).ok();
+        let mut handle = self.begin_with(stripped, app_id, nonce, note, true).ok();
         if handle.is_none() {
             if let Some(upgraded) = self.upgrade(stripped)? {
-                handle = self.begin(&upgraded, app_id, nonce, note).ok();
+                handle = self.begin_with(&upgraded, app_id, nonce, note, true).ok();
             }
         }
         let handle = match handle {
             Some(handle) => handle,
-            None => self.begin(key_blob, app_id, nonce, note)?,
+            None => self.begin_with(key_blob, app_id, nonce, note, true)?,
         };
         // GCM accepts the whole ciphertext, tag included, in one `finish`.
         // Going through `update` makes this phone's binder driver reject the
@@ -611,19 +611,13 @@ fn ensure_binder_nodes() {
         raise SystemExit(f"{k4}: decrypt body not found")
     text = text.replace(old, new, 1)
 
-    # Keystore merges the key's own authorizations into `begin`. The three
-    # parameters vold names are only the ones added at use time; a backend
-    # that checks the whole set can refuse a short list as a bad blob.
+    # The phone's own key storage opens a stored key with the tag length
+    # and the binding, then the nonce and the purpose. The tags that made
+    # the key are named when it is made, and naming them again here is
+    # what this phone's secure world refuses with INVALID_ARGUMENT.
     old = """fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {"""
     full_params = r'''fn full_params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {
-    let mut params = vec![
-        Param::enum_value(TAG_ALGORITHM, ALGORITHM_AES),
-        Param::integer(TAG_KEY_SIZE, 256),
-        Param::enum_value(TAG_BLOCK_MODE, BLOCK_MODE_GCM),
-        Param::enum_value(TAG_PADDING, PADDING_NONE),
-        Param::integer(TAG_MAC_LENGTH, 128),
-        Param::enum_value(TAG_NO_AUTH_REQUIRED, 1),
-    ];
+    let mut params = vec![Param::integer(TAG_MAC_LENGTH, 128)];
     if !app_id.is_empty() {
         params.push(Param::blob(TAG_APPLICATION_ID, app_id));
     }
@@ -672,21 +666,6 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
     ) -> Result<u64> {""", 1)
     if "fn begin_with(" not in text:
         raise SystemExit(f"{k4}: begin wrapper not inserted")
-    old = """        let handle = match handle {
-            Some(handle) => handle,
-            None => self.begin(key_blob, app_id, nonce, note)?,
-        };"""
-    new = """        let handle = match handle {
-            Some(handle) => handle,
-            None => match self.begin_with(key_blob, app_id, nonce, note, true) {
-                Ok(handle) => handle,
-                Err(_) => self.begin(key_blob, app_id, nonce, note)?,
-            },
-        };"""
-    if old not in text:
-        raise SystemExit(f"{k4}: decrypt fallback block not found")
-    text = text.replace(old, new, 1)
-
     start = text.index("    pub fn probe_upgrade(")
     end = text.index("    /// Whether the secure world will unwrap the key at all", start)
     upgrade_probe = '''    pub fn probe_upgrade(&self, key_blob: &[u8]) -> Result<String> {
@@ -1064,8 +1043,8 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
 '''
     text = text[:start] + param_probe + text[start:]
 
-    # Replies carry a top-level vec as one address, not the frame and data
-    # pair used in a request. Reading two consumed the operation handle as
+    # A reply carries a top-level vec as one address, not the frame and data
+    # pair a request uses. Reading two consumed the operation handle as
     # another address and left `begin` with a handle of zero.
     text = text.replace("""        let _params = read
             .vector()
