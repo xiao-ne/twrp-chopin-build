@@ -509,6 +509,12 @@ fn ensure_binder_nodes() {
             "const TAG_MAC_LENGTH: i32 = 0x3000_03EB;\nconst TAG_MIN_MAC_LENGTH: i32 = 0x3000_0008;",
             1,
         )
+    if "const TAG_CALLER_NONCE" not in text:
+        text = text.replace(
+            "const TAG_MIN_MAC_LENGTH: i32 = 0x3000_0008;",
+            "const TAG_MIN_MAC_LENGTH: i32 = 0x3000_0008;\nconst TAG_CALLER_NONCE: i32 = 0x7000_0007;",
+            1,
+        )
 
     old = """    let mut params = vec![
         Param::enum_value(TAG_ALGORITHM, ALGORITHM_AES),
@@ -522,7 +528,11 @@ fn ensure_binder_nodes() {
         params.push(Param::blob(TAG_APPLICATION_ID, app_id));
     }
     params"""
-    new = """    let mut params = vec![Param::integer(TAG_MAC_LENGTH, 128)];
+    new = """    let mut params = vec![
+        Param::enum_value(TAG_BLOCK_MODE, BLOCK_MODE_GCM),
+        Param::enum_value(TAG_PADDING, PADDING_NONE),
+        Param::integer(TAG_MAC_LENGTH, 128),
+    ];
     if !app_id.is_empty() {
         params.push(Param::blob(TAG_APPLICATION_ID, app_id));
     }
@@ -530,7 +540,19 @@ fn ensure_binder_nodes() {
     params"""
     if old in text:
         text = text.replace(old, new, 1)
-    elif "let mut params = vec![Param::integer(TAG_MAC_LENGTH, 128)]" not in text:
+    elif """    let mut params = vec![Param::integer(TAG_MAC_LENGTH, 128)];
+    if !app_id.is_empty() {
+        params.push(Param::blob(TAG_APPLICATION_ID, app_id));
+    }
+    params.push(Param::blob(TAG_NONCE, nonce));
+    params""" in text:
+        text = text.replace("""    let mut params = vec![Param::integer(TAG_MAC_LENGTH, 128)];
+    if !app_id.is_empty() {
+        params.push(Param::blob(TAG_APPLICATION_ID, app_id));
+    }
+    params.push(Param::blob(TAG_NONCE, nonce));
+    params""", new, 1)
+    else:
         raise SystemExit(f"{k4}: begin params not found")
     old = """        let seed = read.vector().context("read the HMAC seed")?.to_vec();
         let nonce = read.vector().context("read the HMAC nonce")?.to_vec();"""
@@ -650,17 +672,23 @@ fn ensure_binder_nodes() {
         raise SystemExit(f"{k4}: decrypt body not found")
     text = text.replace(old, new, 1)
 
-    # The phone's own key storage opens a stored key with the tag length
-    # and the binding, then the nonce and the purpose. The tags that made
-    # the key are named when it is made, and naming them again here is
+    # The phone's own key storage opens a stored key with only the tag
+    # length, the binding and the nonce. The tags that made the key are
+    # named when it is made, and naming them again here is
     # what this phone's secure world refuses with INVALID_ARGUMENT.
     old = """fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {"""
     full_params = r'''fn full_params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {
-    let mut params = vec![Param::integer(TAG_MAC_LENGTH, 128)];
+    let mut params = vec![
+        Param::enum_value(TAG_ALGORITHM, ALGORITHM_AES),
+        Param::integer(TAG_KEY_SIZE, 256),
+        Param::enum_value(TAG_BLOCK_MODE, BLOCK_MODE_GCM),
+        Param::enum_value(TAG_PADDING, PADDING_NONE),
+        Param::integer(TAG_MAC_LENGTH, 128),
+        Param::integer(TAG_MIN_MAC_LENGTH, 128),
+    ];
     if !app_id.is_empty() {
         params.push(Param::blob(TAG_APPLICATION_ID, app_id));
     }
-    params.push(Param::enum_value(TAG_PURPOSE, PURPOSE_DECRYPT));
     params.push(Param::blob(TAG_NONCE, nonce));
     params
 }
@@ -1080,63 +1108,74 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
     start = text.index("    /// Ask for the key's authorizations with each candidate application id")
     matrix_probe = '''    pub fn probe_param_matrix(&self, key_blob: &[u8], app_id: &[u8]) -> Result<String> {
         let nonce = [0x11u8; 12];
+        let blob = key_blob.strip_prefix(b"pKMblob\\0").unwrap_or(key_blob);
         let mut said = String::new();
         for kind in 0..8usize {
-            let mut v = vec![Param::integer(TAG_MAC_LENGTH, 128)];
-            if !app_id.is_empty() {
+            let mut v = Vec::new();
+            if kind != 0 && kind != 7 {
+                v.push(Param::enum_value(TAG_BLOCK_MODE, BLOCK_MODE_GCM));
+                v.push(Param::enum_value(TAG_PADDING, PADDING_NONE));
+            }
+            v.push(Param::integer(TAG_MAC_LENGTH, 128));
+            if !app_id.is_empty() && kind != 6 {
                 v.push(Param::blob(TAG_APPLICATION_ID, app_id));
             }
             v.push(Param::blob(TAG_NONCE, &nonce));
             match kind {
-                1 => v.push(Param::enum_value(TAG_NO_AUTH_REQUIRED, 0)),
-                2 => v.push(Param::enum_value(TAG_NO_AUTH_REQUIRED, 1)),
-                3 => v.push(Param::enum_value(TAG_PURPOSE, PURPOSE_DECRYPT)),
-                4 => { v.push(Param::enum_value(TAG_ALGORITHM, ALGORITHM_AES)); v.push(Param::integer(TAG_KEY_SIZE, 256)); }
-                5 => v.push(Param::enum_value(TAG_BLOCK_MODE, BLOCK_MODE_GCM)),
-                6 => v.push(Param::enum_value(TAG_PADDING, PADDING_NONE)),
+                2 => { v.push(Param::enum_value(TAG_ALGORITHM, ALGORITHM_AES)); v.push(Param::integer(TAG_KEY_SIZE, 256)); }
+                3 => { v.push(Param::integer(TAG_NO_AUTH_REQUIRED, 1)); }
+                4 => { v.push(Param::integer(TAG_CALLER_NONCE, 1)); }
+                5 => { v.push(Param::enum_value(TAG_PURPOSE, PURPOSE_DECRYPT)); }
+                7 => { v.push(Param::integer(TAG_NO_AUTH_REQUIRED, 1)); }
                 _ => {}
             }
             let pairs: Vec<_> = v.into_iter().map(Param::into_pair).collect();
             let mut open = Message::call(HARDWARE_SERVICE);
             open.i32(PURPOSE_DECRYPT);
-            open.bytes(key_blob);
+            open.bytes(blob);
             open.key_parameters(&pairs);
             empty_auth_token(&mut open);
             let reply = match self.device.transact(BEGIN, &open) {
                 Ok(reply) => reply,
-                Err(e) => { said.push_str(&format!("kind {kind}: begin {e:#}\\n")); continue; }
+                Err(e) => { said.push_str(&format!("kind {kind}: begin {e:#}")); said.push(10 as char); continue; }
             };
-            let raw = reply.bytes();
-            let error = {
-                let mut read = Answer::new(raw);
-                match read.status().and_then(|()| read.i32()) {
-                    Ok(error) => error,
-                    Err(e) => { said.push_str(&format!("kind {kind}: reply {e:#}\\n")); continue; }
-                }
+            let raw = reply.bytes().to_vec();
+            let mut read = Answer::new(&raw);
+            let error = match read.status().and_then(|()| read.i32()) {
+                Ok(error) => error,
+                Err(e) => { said.push_str(&format!("kind {kind}: reply {e:#}")); said.push(10 as char); continue; }
             };
             let mut line = format!("kind {kind}: begin {error}, reply {} bytes", raw.len());
-            for off in [48usize, 88] {
-                if off + 8 > raw.len() { continue; }
-                let candidate = u64::from_le_bytes(raw[off..off + 8].try_into().expect("eight bytes"));
-                let mut call = Message::call(HARDWARE_SERVICE);
-                call.u64(candidate);
-                call.bytes(&[]);
-                call.bytes(&[0x44u8; 16]);
-                empty_auth_token(&mut call);
-                empty_verification_token(&mut call);
-                match self.device.transact(UPDATE, &call) {
-                    Ok(reply) => {
-                        let mut read = Answer::new(reply.bytes());
-                        match read.status().and_then(|()| read.i32()) {
-                            Ok(e) => line.push_str(&format!(" | off{off} {candidate:#x} -> {e}")),
-                            Err(e) => line.push_str(&format!(" | off{off} reply {e:#}")),
+            if error == 0 {
+                let mut read = Answer::new(&raw);
+                let _ = read.status();
+                let _ = read.i32();
+                let _ = read.vector();
+                match read.u64() {
+                    Ok(handle) => {
+                        line.push_str(&format!(" | handle {handle:#x}"));
+                        let mut call = Message::call(HARDWARE_SERVICE);
+                        call.u64(handle);
+                        call.bytes(&[]);
+                        call.bytes(&[0x44u8; 16]);
+                        empty_auth_token(&mut call);
+                        empty_verification_token(&mut call);
+                        match self.device.transact(UPDATE, &call) {
+                            Ok(reply) => {
+                                let mut read = Answer::new(reply.bytes());
+                                match read.status().and_then(|()| read.i32()) {
+                                    Ok(e) => line.push_str(&format!(" | update {e}")),
+                                    Err(e) => line.push_str(&format!(" | update reply {e:#}")),
+                                }
+                            }
+                            Err(e) => line.push_str(&format!(" | update {e:#}")),
                         }
                     }
-                    Err(e) => line.push_str(&format!(" | off{off} {candidate:#x} -> {e:#}")),
+                    Err(e) => line.push_str(&format!(" | handle {e:#}")),
                 }
             }
             said.push_str(&line);
-            said.push('\\n');
+            said.push(10 as char);
         }
         Ok(said)
     }
