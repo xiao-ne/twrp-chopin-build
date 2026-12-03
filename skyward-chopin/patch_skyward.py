@@ -927,6 +927,108 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
 
 '''
     text = text[:start] + buffer_probe + text[start:]
+    # Ask the service to make a key of its own, then use that key all the
+    # way through. A blob the secure world made itself tells a broken
+    # transport apart from a blob it will not read.
+    start = text.index("    /// Ask for the key's authorizations with each candidate application id")
+    generated_probe = '''    pub fn probe_generated(&self) -> Result<String> {
+        let spec = vec![
+            Param::enum_value(TAG_ALGORITHM, ALGORITHM_AES).into_pair(),
+            Param::integer(TAG_KEY_SIZE, 256).into_pair(),
+            Param::enum_value(TAG_PURPOSE, PURPOSE_ENCRYPT).into_pair(),
+            Param::enum_value(TAG_PURPOSE, PURPOSE_DECRYPT).into_pair(),
+            Param::enum_value(TAG_BLOCK_MODE, BLOCK_MODE_GCM).into_pair(),
+            Param::enum_value(TAG_PADDING, PADDING_NONE).into_pair(),
+            Param::integer(TAG_MAC_LENGTH, 128).into_pair(),
+            Param::integer(TAG_MIN_MAC_LENGTH, 128).into_pair(),
+            Param::integer(TAG_NO_AUTH_REQUIRED, 1).into_pair(),
+        ];
+        let mut call = Message::call(HARDWARE_SERVICE);
+        call.key_parameters(&spec);
+        call.bytes(&[]);
+        call.i32(1);
+        empty_auth_token(&mut call);
+        let reply = self.device.transact(6, &call).context("make a test key")?;
+        let raw = reply.bytes().to_vec();
+        let mut read = Answer::new(&raw);
+        read.status().context("make a test key")?;
+        let error = read.i32().context("read whether the test key was made")?;
+        if error != 0 {
+            return Ok(format!("generate error {error}, {} bytes", raw.len()));
+        }
+        let blob = read.vector().context("read the test key's blob")?.to_vec();
+        let _software = read.vector().ok();
+        let _hardware = read.vector().ok();
+        let hex: String = blob.iter().map(|b| format!("{b:02x}")).collect();
+        let mut said = format!("generated {} bytes: {hex}\\n", blob.len());
+
+        let mut call = Message::call(HARDWARE_SERVICE);
+        call.bytes(&blob);
+        call.bytes(&[]);
+        call.bytes(&[]);
+        match self.device.transact(GET_KEY_CHARACTERISTICS, &call) {
+            Ok(reply) => {
+                let raw = reply.bytes();
+                let mut read = Answer::new(raw);
+                match read.status().and_then(|()| read.i32()) {
+                    Ok(error) => said.push_str(&format!("characteristics of generated blob: error {error}\\n")),
+                    Err(e) => said.push_str(&format!("characteristics of generated blob: {e:#}\\n")),
+                }
+            }
+            Err(e) => said.push_str(&format!("characteristics of generated blob: {e:#}\\n")),
+        }
+
+        let nonce = [0x42u8; 12];
+        let pairs: Vec<_> = params(&[], &nonce).into_iter().map(Param::into_pair).collect();
+        let mut open = Message::call(HARDWARE_SERVICE);
+        open.i32(PURPOSE_DECRYPT);
+        open.bytes(&blob);
+        open.key_parameters(&pairs);
+        empty_auth_token(&mut open);
+        match self.device.transact(BEGIN, &open) {
+            Ok(reply) => {
+                let raw = reply.bytes().to_vec();
+                let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+                let mut read = Answer::new(&raw);
+                let error = read.status().and_then(|()| read.i32()).unwrap_or(-1000);
+                said.push_str(&format!("begin on generated blob: error {error}, {} bytes {hex}\\n", raw.len()));
+                if error == 0 {
+                    let mut read = Answer::new(&raw);
+                    let _ = read.status();
+                    let _ = read.i32();
+                    let _ = read.vector();
+                    match read.u64() {
+                        Ok(handle) => {
+                            said.push_str(&format!("handle {handle:#x}\\n"));
+                            let mut call = Message::call(HARDWARE_SERVICE);
+                            call.u64(handle);
+                            call.bytes(&[]);
+                            call.bytes(&[0x33u8; 16]);
+                            empty_auth_token(&mut call);
+                            empty_verification_token(&mut call);
+                            match self.device.transact(UPDATE, &call) {
+                                Ok(reply) => {
+                                    let mut read = Answer::new(reply.bytes());
+                                    match read.status().and_then(|()| read.i32()) {
+                                        Ok(error) => said.push_str(&format!("update error {error}\\n")),
+                                        Err(e) => said.push_str(&format!("update reply {e:#}\\n")),
+                                    }
+                                }
+                                Err(e) => said.push_str(&format!("update {e:#}\\n")),
+                            }
+                        }
+                        Err(e) => said.push_str(&format!("handle could not be read: {e:#}\\n")),
+                    }
+                }
+            }
+            Err(e) => said.push_str(&format!("begin on generated blob: {e:#}\\n")),
+        }
+        Ok(said)
+    }
+
+'''
+    text = text[:start] + generated_probe + text[start:]
+
     start = text.index("    /// Ask for the key's authorizations with each candidate application id")
     handle_probe = '''    pub fn probe_handle(&self, key_blob: &[u8], app_id: &[u8]) -> Result<String> {
         let nonce = [0x22u8; 12];
@@ -1463,6 +1565,7 @@ impl keystore::Decryptor for keymint::KeyService<'_> {
             print!("param matrix:\\n{}", service.probe_param_matrix(stripped, &real)?);
             println!("upgrade probe: {}", service.probe_upgrade(&blob)?);
             println!("generate probe: {}", service.probe_generate()?);
+            print!("generated key probe:\n{}", service.probe_generated()?);
             let enc = std::fs::read(key.join("encrypted_key"))?;
             let (nonce, body) = enc.split_at(12);
             match service.gcm_decrypt(stripped, &real, nonce, body) {
