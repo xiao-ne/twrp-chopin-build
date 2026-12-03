@@ -1325,38 +1325,9 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
 '''
     text = text[:start] + param_probe + text[start:]
 
-    # A reply carries a top-level vec as one address, not the frame and data
-    # pair a request uses. Reading two consumed the operation handle as
-    # another address and left `begin` with a handle of zero.
-    text = text.replace("""        let _params = read
-            .vector()
-            .context("read the parameters the decryption came back with")?;
-        read.u64().context("read the decryption's handle")""", """        let _params = read
-            .pointed()
-            .context("read the parameters the decryption came back with")?;
-        read.u64().context("read the decryption's handle")""", 1)
-    text = text.replace("""        let _params = read
-            .vector()
-            .context("read the parameters the decryption came back with")?;
-        Ok(read
-            .vector()
-            .context("read what the decryption gave back")?""", """        let _params = read
-            .pointed()
-            .context("read the parameters the decryption came back with")?;
-        Ok(read
-            .pointed()
-            .context("read what the decryption gave back")?""", 1)
-    text = text.replace("""        let _params = read
-            .vector()
-            .context("read the parameters the decryption came back with")?;
-        Ok(read
-            .vector()
-            .context("read what the decryption ended with")?""", """        let _params = read
-            .pointed()
-            .context("read the parameters the decryption came back with")?;
-        Ok(read
-            .pointed()
-            .context("read what the decryption ended with")?""", 1)
+    # A reply carries a top-level vec as the frame and data pair a request
+    # uses, so `vector()` reads both of them. Reading only the frame left
+    # the operation handle read from the data object's own header.
     old = """fn empty_verification_token(p: &mut Message) {
     let mut head = Vec::new();
     let mut field = Message::default();
