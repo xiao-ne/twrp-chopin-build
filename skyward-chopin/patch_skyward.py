@@ -1182,7 +1182,7 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
         self.address(tail_at, tail.len(), Some(parent), tail_offset);
     }
 """
-    new = """    fn struct_with_tail_vec(&mut self, head: &[u8], tail: &[u8], tail_offset: usize) {
+    new = """    pub fn struct_with_tail_vec(&mut self, head: &[u8], tail: &[u8], tail_offset: usize) {
         let tail_at = self.keep(tail.to_vec());
         let mut body = head.to_vec();
         body.resize(tail_offset + FRAME_BYTES, 0);
