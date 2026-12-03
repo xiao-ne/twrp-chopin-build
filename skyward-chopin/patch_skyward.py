@@ -1096,6 +1096,32 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
         Ok(read
             .pointed()
             .context("read what the decryption ended with")?""", 1)
+    old = """fn empty_verification_token(p: &mut Message) {
+    let mut head = Vec::new();
+    let mut field = Message::default();
+    field.u64(0); // challenge
+    field.u64(0); // timestamp
+    field.i32(0); // security level
+    field.u32(0); // padding before the 8-byte aligned vec
+    head.extend_from_slice(skyward_binder::parcel::Payload::values(&field));
+    p.struct_with_tail_vec(&head, &[], 24); // mac at offset 24
+}"""
+    new = """fn empty_verification_token(p: &mut Message) {
+    let mut head = Vec::new();
+    let mut field = Message::default();
+    field.u64(0); // challenge
+    field.u64(0); // timestamp
+    field.u64(0); // parametersVerified: an empty vec at offset 16
+    field.u64(0); // its count and ownership word
+    field.u32(0); // security level at offset 32
+    field.u32(0); // padding before the mac
+    field.u64(0); // padding of the mac's frame
+    head.extend_from_slice(skyward_binder::parcel::Payload::values(&field));
+    p.struct_with_two_tail_vecs(&head, &[], 16, &[], 40);
+}"""
+    if old not in text:
+        raise SystemExit(f"{k4}: verification token not found")
+    text = text.replace(old, new, 1)
     k4.write_text(text)
 
     # A `HmacSharingParameters` is a seed vector followed by a fixed
@@ -1137,6 +1163,65 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
 
 '''
     hi.write_text(text[:start] + marshalling + text[end:])
+
+    # VerificationToken holds two nested vectors: parametersVerified at
+    # offset 16 and mac at offset 40, with securityLevel at 32. The
+    # vendored helper wrote only one vector and put securityLevel at 16,
+    # so the HAL read the wrong bytes and refused every update and finish
+    # with INVALID_ARGUMENT (-22).
+    hi_text = hi.read_text()
+    old = """    pub fn struct_with_tail_vec(&mut self, head: &[u8], tail: &[u8], tail_offset: usize) {
+        let tail_at = self.keep(tail.to_vec());
+        let mut body = head.to_vec();
+        body.resize(tail_offset + FRAME_BYTES, 0);
+        body[tail_offset..tail_offset + 8].copy_from_slice(&tail_at.to_le_bytes());
+        body[tail_offset + 8..tail_offset + 12].copy_from_slice(&(tail.len() as u32).to_le_bytes());
+        let body_at = self.keep(body);
+        let body_len = tail_offset + FRAME_BYTES;
+        let parent = self.address(body_at, body_len, None, 0);
+        self.address(tail_at, tail.len(), Some(parent), tail_offset);
+    }
+"""
+    new = """    fn struct_with_tail_vec(&mut self, head: &[u8], tail: &[u8], tail_offset: usize) {
+        let tail_at = self.keep(tail.to_vec());
+        let mut body = head.to_vec();
+        body.resize(tail_offset + FRAME_BYTES, 0);
+        body[tail_offset..tail_offset + 8].copy_from_slice(&tail_at.to_le_bytes());
+        body[tail_offset + 8..tail_offset + 12].copy_from_slice(&(tail.len() as u32).to_le_bytes());
+        let body_at = self.keep(body);
+        let body_len = tail_offset + FRAME_BYTES;
+        let parent = self.address(body_at, body_len, None, 0);
+        self.address(tail_at, tail.len(), Some(parent), tail_offset);
+    }
+
+    pub fn struct_with_two_tail_vecs(
+        &mut self,
+        head: &[u8],
+        first: &[u8],
+        first_offset: usize,
+        second: &[u8],
+        second_offset: usize,
+    ) {
+        let first_at = self.keep(first.to_vec());
+        let second_at = self.keep(second.to_vec());
+        let mut body = head.to_vec();
+        body.resize(second_offset + FRAME_BYTES, 0);
+        body[first_offset..first_offset + 8].copy_from_slice(&first_at.to_le_bytes());
+        body[first_offset + 8..first_offset + 12]
+            .copy_from_slice(&(first.len() as u32).to_le_bytes());
+        body[second_offset..second_offset + 8].copy_from_slice(&second_at.to_le_bytes());
+        body[second_offset + 8..second_offset + 12]
+            .copy_from_slice(&(second.len() as u32).to_le_bytes());
+        let body_at = self.keep(body);
+        let body_len = second_offset + FRAME_BYTES;
+        let parent = self.address(body_at, body_len, None, 0);
+        self.address(first_at, first.len(), Some(parent), first_offset);
+        self.address(second_at, second.len(), Some(parent), second_offset);
+    }
+"""
+    if old not in hi_text:
+        raise SystemExit(f"{hi}: struct_with_tail_vec not found")
+    hi.write_text(hi_text.replace(old, new, 1))
 
     # An empty hidl_vec is a null pointer with a zero count. Rust's empty
     # slice has a non-null dangling address, which the binder driver rejects
