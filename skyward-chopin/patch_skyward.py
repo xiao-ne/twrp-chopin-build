@@ -477,6 +477,39 @@ fn ensure_binder_nodes() {
     # here makes the MTK secure world refuse the blob.
     k4 = args.skyward / "crates/skyward-crypto/src/keymaster4.rs"
     text = k4.read_text()
+
+    # Keymaster 4.0 numbers its tags by type and index: the type sits in
+    # the top nibble and the index in the low bits (types.hal). The port
+    # carried the numbers of an older revision of the interface, so the
+    # secure world did not recognise the parameters at all and refused
+    # every blob as invalid.
+    tag_numbers = {
+        "TAG_PURPOSE": "0x2000_0001",
+        "TAG_ALGORITHM": "0x1000_0002",
+        "TAG_KEY_SIZE": "0x3000_0003",
+        "TAG_BLOCK_MODE": "0x2000_0004",
+        "TAG_PADDING": "0x2000_0006",
+        "TAG_MAC_LENGTH": "0x3000_03EB",
+        "TAG_NO_AUTH_REQUIRED": "0x7000_01F7u32 as i32",
+        "TAG_APPLICATION_ID": "0x9000_0259u32 as i32",
+        "TAG_NONCE": "0x9000_03E9u32 as i32",
+    }
+    for name, number in tag_numbers.items():
+        pattern = f"const {name}: i32 = "
+        start = text.find(pattern)
+        if start < 0:
+            if f"const {name}: i32 = {number};" not in text:
+                raise SystemExit(f"{k4}: {name} not found")
+            continue
+        end = text.index(";", start) + 1
+        text = text[:start] + f"const {name}: i32 = {number};" + text[end:]
+    if "const TAG_MIN_MAC_LENGTH" not in text:
+        text = text.replace(
+            "const TAG_MAC_LENGTH: i32 = 0x3000_03EB;",
+            "const TAG_MAC_LENGTH: i32 = 0x3000_03EB;\nconst TAG_MIN_MAC_LENGTH: i32 = 0x3000_0008;",
+            1,
+        )
+
     old = """    let mut params = vec![
         Param::enum_value(TAG_ALGORITHM, ALGORITHM_AES),
         Param::integer(TAG_KEY_SIZE, 256),
@@ -570,20 +603,26 @@ fn ensure_binder_nodes() {
     }
 """
     new = """        let stripped = key_blob.strip_prefix(b"pKMblob\\0").unwrap_or(key_blob);
-        let mut handle = self.begin_with(stripped, app_id, nonce, note, true).ok();
+        let mut handle = self.begin_with(stripped, app_id, nonce, note, false).ok();
         if handle.is_none() {
             if let Some(upgraded) = self.upgrade(stripped)? {
-                handle = self.begin_with(&upgraded, app_id, nonce, note, true).ok();
+                handle = self.begin_with(&upgraded, app_id, nonce, note, false).ok();
             }
         }
         let handle = match handle {
             Some(handle) => handle,
-            None => self.begin_with(key_blob, app_id, nonce, note, true)?,
+            None => self.begin_with(key_blob, app_id, nonce, note, false)?,
         };
-        // GCM accepts the whole ciphertext, tag included, in one `finish`.
-        // Going through `update` makes this phone's binder driver reject the
-        // transaction with EINVAL before the HAL ever sees it.
-        Ok(self.finish(handle, body)?)
+        // The phone's own key storage feeds the ciphertext to `update` and
+        // closes the operation with `finish`. Some secure worlds take the
+        // whole ciphertext in `finish` instead, so that is the fallback.
+        match self.update(handle, body) {
+            Ok(mut out) => {
+                out.extend_from_slice(&self.finish(handle, &[])?);
+                Ok(out)
+            }
+            Err(_) => self.finish(handle, body),
+        }
     }
 
     /// The newer blob the key service returns when the stored one was
@@ -891,20 +930,26 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
     start = text.index("    /// Ask for the key's authorizations with each candidate application id")
     handle_probe = '''    pub fn probe_handle(&self, key_blob: &[u8], app_id: &[u8]) -> Result<String> {
         let nonce = [0x22u8; 12];
-        let pairs: Vec<_> = full_params(app_id, &nonce).into_iter().map(Param::into_pair).collect();
+        let blob = key_blob.strip_prefix(b"pKMblob\\0").unwrap_or(key_blob);
+        let pairs: Vec<_> = params(app_id, &nonce).into_iter().map(Param::into_pair).collect();
         let mut said = String::new();
-        for off in [8usize, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88] {
-            let mut open = Message::call(HARDWARE_SERVICE);
-            open.i32(PURPOSE_DECRYPT);
-            open.bytes(key_blob);
-            open.key_parameters(&pairs);
-            empty_auth_token(&mut open);
-            let reply = match self.device.transact(BEGIN, &open) {
-                Ok(reply) => reply,
-                Err(e) => { said.push_str(&format!("off {off}: begin {e:#}\\n")); continue; }
-            };
-            let raw = reply.bytes();
-            if off + 8 > raw.len() { continue; }
+        let mut open = Message::call(HARDWARE_SERVICE);
+        open.i32(PURPOSE_DECRYPT);
+        open.bytes(blob);
+        open.key_parameters(&pairs);
+        empty_auth_token(&mut open);
+        let reply = match self.device.transact(BEGIN, &open) {
+            Ok(reply) => reply,
+            Err(e) => { said.push_str(&format!("begin {e:#}\\n")); return Ok(said); }
+        };
+        let raw = reply.bytes().to_vec();
+        let mut head = Answer::new(&raw);
+        let error = head.status().and_then(|()| head.i32()).unwrap_or(-1000);
+        said.push_str(&format!("begin error {error}, {} bytes\\n", raw.len()));
+        let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+        said.push_str(&format!("reply {hex}\\n"));
+        let mut off = 0usize;
+        while off + 8 <= raw.len() {
             let candidate = u64::from_le_bytes(raw[off..off + 8].try_into().expect("eight bytes"));
             let mut call = Message::call(HARDWARE_SERVICE);
             call.u64(candidate);
@@ -916,12 +961,13 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
                 Ok(reply) => {
                     let mut read = Answer::new(reply.bytes());
                     match read.status().and_then(|()| read.i32()) {
-                        Ok(error) => said.push_str(&format!("off {off} ({candidate:#x}): update error {error}\\n")),
+                        Ok(e) => said.push_str(&format!("off {off} ({candidate:#x}): update error {e}\\n")),
                         Err(e) => said.push_str(&format!("off {off} ({candidate:#x}): update reply {e:#}\\n")),
                     }
                 }
                 Err(e) => said.push_str(&format!("off {off} ({candidate:#x}): update {e:#}\\n")),
             }
+            off += 8;
         }
         Ok(said)
     }
@@ -1397,8 +1443,9 @@ impl keystore::Decryptor for keymint::KeyService<'_> {
             let binder = skyward_binder::driver::Binder::hardware()?;
             let service = skyward_crypto::keymaster4::Keymaster::open(&binder)?;
             let blob = std::fs::read(key.join("keymaster_key_blob"))?;
+            let stripped = blob.strip_prefix(b"pKMblob\0").unwrap_or(&blob);
             println!("keymaster says: {:?}", service.hardware());
-            println!("authorizations: {:?}", service.authorizations(&blob, &[]));
+            println!("authorizations: {:?}", service.authorizations(stripped, &[]));
             print!("begin probes:\\n{}", service.probe_begin(&blob)?);
             print!("layout probes:\\n{}", service.probe_layout(&blob)?);
             print!("shape probes:\\n{}", service.probe_shapes(&blob)?);
@@ -1408,14 +1455,20 @@ impl keystore::Decryptor for keymint::KeyService<'_> {
             let sec = std::fs::read(key.join("secdiscardable"))?;
             let real = skyward_crypto::keystore::hash_with_prefix(b"Android secdiscardable SHA512", &sec);
             print!("authorizations with real app-id: {:?}\\n", service.authorizations(&blob, &real));
-            print!("parameter-set probes:\\n{}", service.probe_param_sets(&blob, &real)?);
-            print!("update probes:\\n{}", service.probe_update(&blob, &real)?);
-            print!("finish probes:\\n{}", service.probe_finish(&blob, &real)?);
-            print!("buffer-style probes:\\n{}", service.probe_buffer_style(&blob, &real)?);
+            print!("parameter-set probes:\\n{}", service.probe_param_sets(stripped, &real)?);
+            print!("update probes:\\n{}", service.probe_update(stripped, &real)?);
+            print!("finish probes:\\n{}", service.probe_finish(stripped, &real)?);
+            print!("buffer-style probes:\\n{}", service.probe_buffer_style(stripped, &real)?);
             print!("handle probes:\\n{}", service.probe_handle(&blob, &real)?);
-            print!("param matrix:\\n{}", service.probe_param_matrix(&blob, &real)?);
+            print!("param matrix:\\n{}", service.probe_param_matrix(stripped, &real)?);
             println!("upgrade probe: {}", service.probe_upgrade(&blob)?);
             println!("generate probe: {}", service.probe_generate()?);
+            let enc = std::fs::read(key.join("encrypted_key"))?;
+            let (nonce, body) = enc.split_at(12);
+            match service.gcm_decrypt(stripped, &real, nonce, body) {
+                Ok(out) => println!("REAL DECRYPT: {} bytes, head {:02x?}", out.len(), &out[..out.len().min(8)]),
+                Err(e) => println!("REAL DECRYPT failed: {e:#}"),
+            }
             Ok(())
         }
 '''
