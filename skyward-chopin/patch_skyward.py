@@ -1046,6 +1046,7 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
                 }
                 Err(e) => { said.push_str(&format!("  finish {e:#}")); said.push(10 as char); }
             }
+            let _ = self.abort(handle);
         }
         Ok(said)
     }
@@ -1189,6 +1190,7 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
                 }
                 Err(e) => said.push_str(&format!("off {off} ({candidate:#x}): update {e:#}\\n")),
             }
+            let _ = self.abort(candidate);
             off += 8;
         }
         Ok(said)
@@ -1269,6 +1271,7 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
                     Err(e) => line.push_str(&format!(" | handle {e:#}")),
                 }
             }
+            let _ = self.abort(handle);
             said.push_str(&line);
             said.push(10 as char);
         }
@@ -1678,6 +1681,16 @@ impl keystore::Decryptor for keymint::KeyService<'_> {
             let blob = std::fs::read(key.join("keymaster_key_blob"))?;
             let stripped = blob.strip_prefix(b"pKMblob\0").unwrap_or(&blob);
             println!("keymaster says: {:?}", service.hardware());
+            let sec = std::fs::read(key.join("secdiscardable"))?;
+            let real = skyward_crypto::keystore::hash_with_prefix(b"Android secdiscardable SHA512", &sec);
+            let enc = std::fs::read(key.join("encrypted_key"))?;
+            let (nonce, body) = enc.split_at(12);
+            println!("flow probe:");
+            println!("{}", service.probe_flow(stripped, &real, nonce, body).unwrap_or_else(|e| format!("{e:#}")));
+            match service.gcm_decrypt(stripped, &real, nonce, body) {
+                Ok(out) => println!("REAL DECRYPT: {} bytes, head {:02x?}", out.len(), &out[..out.len().min(8)]),
+                Err(e) => println!("REAL DECRYPT failed: {e:#}"),
+            }
             println!("authorizations: {:?}", service.authorizations(stripped, &[]));
             print!("begin probes:\\n{}", service.probe_begin(&blob)?);
             print!("layout probes:\\n{}", service.probe_layout(&blob)?);
@@ -1685,8 +1698,6 @@ impl keystore::Decryptor for keymint::KeyService<'_> {
             print!("auth-shape probes:\\n{}", service.probe_auth_shapes(&blob)?);
             let ids: Vec<(&str, &[u8])> = vec![("empty", &[]), ("nopassword", b"nopassword")];
             print!("app-id probes:\\n{}", service.probe_app_ids(&blob, &ids)?);
-            let sec = std::fs::read(key.join("secdiscardable"))?;
-            let real = skyward_crypto::keystore::hash_with_prefix(b"Android secdiscardable SHA512", &sec);
             print!("authorizations with real app-id: {:?}\\n", service.authorizations(&blob, &real));
             print!("parameter-set probes:\\n{}", service.probe_param_sets(stripped, &real)?);
             print!("update probes:\\n{}", service.probe_update(stripped, &real)?);
@@ -1698,14 +1709,6 @@ impl keystore::Decryptor for keymint::KeyService<'_> {
             println!("generate probe: {}", service.probe_generate().unwrap_or_else(|e| format!("{e:#}")));
             println!("generated key probe:");
             println!("{}", service.probe_generated().unwrap_or_else(|e| format!("{e:#}")));
-            let enc = std::fs::read(key.join("encrypted_key"))?;
-            let (nonce, body) = enc.split_at(12);
-            println!("flow probe:");
-            println!("{}", service.probe_flow(stripped, &real, nonce, body).unwrap_or_else(|e| format!("{e:#}")));
-            match service.gcm_decrypt(stripped, &real, nonce, body) {
-                Ok(out) => println!("REAL DECRYPT: {} bytes, head {:02x?}", out.len(), &out[..out.len().min(8)]),
-                Err(e) => println!("REAL DECRYPT failed: {e:#}"),
-            }
             Ok(())
         }
 '''
