@@ -1561,8 +1561,8 @@ impl keystore::Decryptor for keymint::KeyService<'_> {
             print!("handle probes:\\n{}", service.probe_handle(&blob, &real)?);
             print!("param matrix:\\n{}", service.probe_param_matrix(stripped, &real)?);
             println!("upgrade probe: {}", service.probe_upgrade(&blob)?);
-            println!("generate probe: {}", service.probe_generate()?);
-            print!("generated key probe:\n{}", service.probe_generated()?);
+            println!("generate probe: {}", service.probe_generate().unwrap_or_else(|e| format!("{e:#}")));
+            print!("generated key probe:\\n{}", service.probe_generated().unwrap_or_else(|e| format!("{e:#}\\n"))?);
             let enc = std::fs::read(key.join("encrypted_key"))?;
             let (nonce, body) = enc.split_at(12);
             match service.gcm_decrypt(stripped, &real, nonce, body) {
