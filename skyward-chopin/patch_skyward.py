@@ -1267,11 +1267,11 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
                             }
                             Err(e) => line.push_str(&format!(" | update {e:#}")),
                         }
+                        let _ = self.abort(handle);
                     }
                     Err(e) => line.push_str(&format!(" | handle {e:#}")),
                 }
             }
-            let _ = self.abort(handle);
             said.push_str(&line);
             said.push(10 as char);
         }
