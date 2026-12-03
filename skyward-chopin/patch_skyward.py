@@ -945,9 +945,6 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
         ];
         let mut call = Message::call(HARDWARE_SERVICE);
         call.key_parameters(&spec);
-        call.bytes(&[]);
-        call.i32(1);
-        empty_auth_token(&mut call);
         let reply = self.device.transact(6, &call).context("make a test key")?;
         let raw = reply.bytes().to_vec();
         let mut read = Answer::new(&raw);
