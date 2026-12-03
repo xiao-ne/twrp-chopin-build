@@ -384,6 +384,23 @@ fn ensure_binder_nodes() {
         raise SystemExit(f"{enc}: whole not found")
     enc.write_text(text.replace(old, new, 1))
 
+    # This phone keeps what its users' secrets are bound to elsewhere, so
+    # there is no directory of blobs to read. The users whose own files
+    # stay closed are then left closed, rather than the whole command
+    # failing on a directory that is not there.
+    dr = args.skyward / "crates/skyward-crypto/src/data.rs"
+    text = dr.read_text()
+    old = """    for user in open_users(service)? {
+        let protector = protector(user)?;"""
+    new = """    for user in open_users(service)? {
+        if !Path::new(PROTECTORS).join(user.to_string()).join(BLOBS).exists() {
+            continue;
+        }
+        let protector = protector(user)?;"""
+    if old in text:
+        text = text.replace(old, new, 1)
+    dr.write_text(text)
+
     # MTK/HyperOS marks its FBE key directories with a "stretching" file
     # whose contents are just "nopassword" rather than a real scrypt
     # stretching record. Skyward refuses any key directory that has the
