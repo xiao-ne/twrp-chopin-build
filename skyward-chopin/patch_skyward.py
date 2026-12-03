@@ -636,13 +636,12 @@ fn ensure_binder_nodes() {
             None => self.begin_with(key_blob, app_id, nonce, note, false)?,
         };
         // The phone's own key storage feeds the ciphertext to `update` and
-        // closes the operation with `finish`. Some secure worlds take the
-        // whole ciphertext in `finish` instead, so that is the fallback.
+        // closes the operation with `finish`. This secure world may close
+        // the operation itself when the tag arrives, so what came back
+        // from `update` is taken when there is any.
         match self.update(handle, body) {
-            Ok(mut out) => {
-                out.extend_from_slice(&self.finish(handle, &[])?);
-                Ok(out)
-            }
+            Ok(out) if !out.is_empty() => Ok(out),
+            Ok(_) => self.finish(handle, &[]),
             Err(_) => self.finish(handle, body),
         }
     }
@@ -958,6 +957,102 @@ fn params(app_id: &[u8], nonce: &[u8]) -> Vec<Param> {'''
     # Ask the service to make a key of its own, then use that key all the
     # way through. A blob the secure world made itself tells a broken
     # transport apart from a blob it will not read.
+    start = text.index("    /// Ask for the key's authorizations with each candidate application id")
+    flow_probe = '''    pub fn probe_flow(&self, key_blob: &[u8], app_id: &[u8], nonce: &[u8], body: &[u8]) -> Result<String> {
+        let blob = key_blob.strip_prefix(b"pKMblob\\0").unwrap_or(key_blob);
+        let pairs: Vec<_> = params(app_id, nonce).into_iter().map(Param::into_pair).collect();
+        let mut said = String::new();
+        for mode in 0..4usize {
+            let mut open = Message::call(HARDWARE_SERVICE);
+            open.i32(PURPOSE_DECRYPT);
+            open.bytes(blob);
+            open.key_parameters(&pairs);
+            empty_auth_token(&mut open);
+            let reply = match self.device.transact(BEGIN, &open) {
+                Ok(reply) => reply,
+                Err(e) => { said.push_str(&format!("mode {mode}: begin {e:#}")); said.push(10 as char); continue; }
+            };
+            let raw = reply.bytes().to_vec();
+            let mut read = Answer::new(&raw);
+            let error = match read.status().and_then(|()| read.i32()) {
+                Ok(error) => error,
+                Err(e) => { said.push_str(&format!("mode {mode}: reply {e:#}")); said.push(10 as char); continue; }
+            };
+            if error != 0 {
+                said.push_str(&format!("mode {mode}: begin error {error}")); said.push(10 as char); continue;
+            }
+            let mut read = Answer::new(&raw);
+            let _ = read.status();
+            let _ = read.i32();
+            let _ = read.vector();
+            let handle = match read.u64() {
+                Ok(handle) => handle,
+                Err(e) => { said.push_str(&format!("mode {mode}: handle {e:#}")); said.push(10 as char); continue; }
+            };
+            said.push_str(&format!("mode {mode}: handle {handle:#x}")); said.push(10 as char);
+            let split = body.len().saturating_sub(16);
+            let (update_input, finish_input): (&[u8], &[u8]) = match mode {
+                2 => (&body[..split], &body[split..]),
+                3 => (&body[..0], body),
+                _ => (body, &body[..0]),
+            };
+            if mode != 1 {
+                let mut call = Message::call(HARDWARE_SERVICE);
+                call.u64(handle);
+                call.bytes(&[]);
+                call.bytes(update_input);
+                empty_auth_token(&mut call);
+                empty_verification_token(&mut call);
+                match self.device.transact(UPDATE, &call) {
+                    Ok(reply) => {
+                        let raw = reply.bytes().to_vec();
+                        let mut read = Answer::new(&raw);
+                        match read.status().and_then(|()| read.i32()) {
+                            Ok(error) => {
+                                let _ = read.u32();
+                                let _ = read.vector();
+                                let out = match read.vector() { Ok(v) => v.to_vec(), Err(_) => Vec::new() };
+                                let hex: String = out.iter().map(|b| format!("{b:02x}")).collect();
+                                said.push_str(&format!("  update error {error}, {} bytes out: {hex}", out.len()));
+                                said.push(10 as char);
+                            }
+                            Err(e) => { said.push_str(&format!("  update reply {e:#}")); said.push(10 as char); }
+                        }
+                    }
+                    Err(e) => { said.push_str(&format!("  update {e:#}")); said.push(10 as char); }
+                }
+            }
+            let mut call = Message::call(HARDWARE_SERVICE);
+            call.u64(handle);
+            call.bytes(&[]);
+            call.bytes(finish_input);
+            call.bytes(&[]);
+            empty_auth_token(&mut call);
+            empty_verification_token(&mut call);
+            match self.device.transact(FINISH, &call) {
+                Ok(reply) => {
+                    let raw = reply.bytes().to_vec();
+                    let mut read = Answer::new(&raw);
+                    match read.status().and_then(|()| read.i32()) {
+                        Ok(error) => {
+                            let _ = read.vector();
+                            let out = match read.vector() { Ok(v) => v.to_vec(), Err(_) => Vec::new() };
+                            let hex: String = out.iter().map(|b| format!("{b:02x}")).collect();
+                            said.push_str(&format!("  finish error {error}, {} bytes out: {hex}", out.len()));
+                            said.push(10 as char);
+                        }
+                        Err(e) => { said.push_str(&format!("  finish reply {e:#}")); said.push(10 as char); }
+                    }
+                }
+                Err(e) => { said.push_str(&format!("  finish {e:#}")); said.push(10 as char); }
+            }
+        }
+        Ok(said)
+    }
+
+'''
+    text = text[:start] + flow_probe + text[start:]
+
     start = text.index("    /// Ask for the key's authorizations with each candidate application id")
     generated_probe = '''    pub fn probe_generated(&self) -> Result<String> {
         let spec = vec![
@@ -1605,6 +1700,8 @@ impl keystore::Decryptor for keymint::KeyService<'_> {
             println!("{}", service.probe_generated().unwrap_or_else(|e| format!("{e:#}")));
             let enc = std::fs::read(key.join("encrypted_key"))?;
             let (nonce, body) = enc.split_at(12);
+            println!("flow probe:");
+            println!("{}", service.probe_flow(stripped, &real, nonce, body).unwrap_or_else(|e| format!("{e:#}")));
             match service.gcm_decrypt(stripped, &real, nonce, body) {
                 Ok(out) => println!("REAL DECRYPT: {} bytes, head {:02x?}", out.len(), &out[..out.len().min(8)]),
                 Err(e) => println!("REAL DECRYPT failed: {e:#}"),
