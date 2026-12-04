@@ -58,6 +58,7 @@ def main():
     ap.add_argument("--mono", required=True)
     ap.add_argument("--mono-license", required=True)
     ap.add_argument("--mtp-rc", required=True)
+    ap.add_argument("--wlan-modules")
     args = ap.parse_args()
 
     work = args.work
@@ -106,7 +107,28 @@ def main():
     for name, minor in ((b"dev/binder", 200), (b"dev/hwbinder", 212), (b"dev/vndbinder", 214)):
         entries.append({"name": name, "mode": 0o020000 | 0o666, "uid": 0, "gid": 0,
                         "mtime": 0, "payload": b"", "rdevmajor": 10, "rdevminor": minor})
-    add(b"cfg/device.toml", args.config)
+    config = args.config
+    if args.wlan_modules:
+        # The WLAN driver this kernel has no room for, built against it and
+        # named here so the WLAN page loads it when it is turned on.
+        files = sorted(f for f in os.listdir(args.wlan_modules) if f.endswith(".ko"))
+        if not files:
+            sys.exit("--wlan-modules holds no .ko")
+        names = [f[:-3] for f in files]
+        text = open(config, encoding="utf-8").read()
+        if "modules = []" not in text:
+            sys.exit(f"{config}: no empty [wlan] modules list to fill")
+        text = text.replace("modules = []", "modules = [" + ", ".join(f'"{n}"' for n in names) + "]", 1)
+        config = os.path.join(work, "device.toml")
+        open(config, "w", encoding="utf-8", newline="\n").write(text)
+        if not any(e["name"] == b"lib/modules" for e in entries):
+            entries.append({"name": b"lib/modules", "mode": 0o040755, "uid": 0, "gid": 0,
+                            "mtime": 0, "payload": b""})
+        for name in sorted(os.listdir(args.wlan_modules)):
+            add(b"lib/modules/" + name.encode(), os.path.join(args.wlan_modules, name))
+            print("module", name)
+
+    add(b"cfg/device.toml", config)
     add(b"cfg/system-init", args.system_init, 0o100755)
     add(b"cfg/MiSansVF.ttf", args.font)
     add(b"cfg/KirkMono-Regular.ttf", args.mono)

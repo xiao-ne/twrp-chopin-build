@@ -14,6 +14,10 @@ on:
         description: Upstream kirklin/skyward ref to build
         required: false
         default: v0.5.0
+      wlan_modules_url:
+        description: URL of a zip of the WLAN modules built for this kernel; empty builds without WLAN
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -86,6 +90,17 @@ jobs:
           gzip -d boot-base.img.gz
           test "$(stat -c%s boot-base.img)" -eq 134217728
 
+      - name: Download the WLAN modules
+        if: inputs.wlan_modules_url != ''
+        shell: bash
+        run: |
+          set -e
+          curl -fL --retry 3 -o wlan-modules.zip "${{ inputs.wlan_modules_url }}"
+          rm -rf wlan-modules
+          mkdir wlan-modules
+          unzip -j -o wlan-modules.zip -d wlan-modules
+          ls -l wlan-modules
+
       - name: Unpack the boot image and prepare the Skyward ramdisk
         shell: bash
         run: |
@@ -94,6 +109,8 @@ jobs:
           mkdir -p work out
           cd work
           ../build/skyward-chopin/magiskboot unpack -h ../boot-base.img
+          extra=()
+          if [ -d ../wlan-modules ]; then extra=(--wlan-modules ../wlan-modules); fi
           python3 ../build/skyward-chopin/prepare_skyward_ramdisk.py \
             --work . \
             --binary ../build/skyward/target/aarch64-linux-android/release/skyward \
@@ -102,7 +119,8 @@ jobs:
             --font ../build/skyward/resources/fonts/MiSansVF.ttf \
             --mono ../build/skyward/resources/fonts/KirkMono-Regular.ttf \
             --mono-license ../build/skyward/resources/fonts/KirkMono-OFL.txt \
-            --mtp-rc ../build/skyward/crates/skyward-pack/src/mtp.rc
+            --mtp-rc ../build/skyward/crates/skyward-pack/src/mtp.rc \
+            "${extra[@]}"
           ../build/skyward-chopin/magiskboot repack ../boot-base.img ../out/skyward-chopin.img
 
       - name: Zip and upload the image
