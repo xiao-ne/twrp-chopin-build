@@ -388,11 +388,35 @@ fn ensure_binder_nodes() {
     # there is no directory of blobs to read. The users whose own files
     # stay closed are then left closed, rather than the whole command
     # failing on a directory that is not there.
+    #
+    # It also keeps each user's own keys wrapped by the secure world, in
+    # the same place as the keys of the files that belong to no one user.
+    # Those open with the key service, as those do, and the user's files
+    # open with them.
     dr = args.skyward / "crates/skyward-crypto/src/data.rs"
     text = dr.read_text()
     old = """    for user in open_users(service)? {
         let protector = protector(user)?;"""
-    new = """    for user in open_users(service)? {
+    new = """    let mode = std::fs::read_to_string(FILE_MODE).with_context(|| format!("read {FILE_MODE}"))?;
+    let wrapped = crate::fscrypt::hardware_wrapped(mode.trim());
+    for user in open_users(service)? {
+        let current = Path::new(USER_KEYS).join("ce").join(user.to_string()).join("current");
+        let dir = match current.join("keymaster_key_blob").is_file() {
+            true => current,
+            false => Path::new(USER_KEYS).join("ce").join(user.to_string()),
+        };
+        if dir.join("keymaster_key_blob").is_file() {
+            match hardware_key(service, &dir, wrapped) {
+                Ok(raw) => {
+                    crate::fscrypt::add_key(Path::new(MOUNT), &raw, wrapped)?;
+                    if user == OWNER && Path::new(SHARED_STORAGE).join(OWNER.to_string()).is_dir() {
+                        show_owner_storage()?;
+                    }
+                    continue;
+                }
+                Err(e) => eprintln!("the key of user {user} did not open: {e:#}"),
+            }
+        }
         if !Path::new(PROTECTORS).join(user.to_string()).join(BLOBS).exists() {
             continue;
         }
