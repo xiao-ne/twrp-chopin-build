@@ -425,6 +425,35 @@ fn ensure_binder_nodes() {
         text = text.replace(old, new, 1)
     dr.write_text(text)
 
+    # A recovery has no service directory for the newer kind of service:
+    # only the directory for hardware services runs. Asking the newer
+    # directory whether it describes a service therefore fails outright, and
+    # the older kind is never tried. Ask it best-effort, so a phone whose
+    # boot control and credential service are the older kind are reached.
+    for rel in ["crates/skyward-vab/src/boot.rs", "crates/skyward-crypto/src/gatekeeper.rs"]:
+        path = args.skyward / rel
+        text = path.read_text()
+        old = "if service::declared(binder, SERVICE)? {"
+        new = "if service::declared(binder, SERVICE).unwrap_or(false) {"
+        if old in text:
+            text = text.replace(old, new, 1)
+        path.write_text(text)
+
+    # This phone's persist keeps no time offset of its own, so the RTC's
+    # count alone tells the time.
+    ck = args.skyward / "crates/skyward-sys/src/clock.rs"
+    text = ck.read_text()
+    old = """    let offset_ms = offset(&read?)?;"""
+    new = """    // A phone whose persist keeps no offset of its own has the RTC's
+    // count alone to tell the time.
+    let offset_ms = match read {
+        Ok(bytes) if !bytes.is_empty() => offset(&bytes)?,
+        _ => 0,
+    };"""
+    if old in text:
+        text = text.replace(old, new, 1)
+    ck.write_text(text)
+
     # MTK/HyperOS marks its FBE key directories with a "stretching" file
     # whose contents are just "nopassword" rather than a real scrypt
     # stretching record. Skyward refuses any key directory that has the
