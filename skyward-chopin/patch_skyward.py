@@ -1756,7 +1756,85 @@ impl keystore::Decryptor for keymint::KeyService<'_> {
     text = text[:start] + diagnostic + text[end:]
     mn.write_text(text)
 
-    print("patched ui/surface/input/secure/keystore + HIDL keymaster 4.0")
+    # wlan.rs waits for the driver's interface before starting the
+    # supplicant. On MTK's chip the interface does not exist until the
+    # supplicant has started the hardware over nl80211, so that wait always
+    # ran out: "the driver made no wlan0 in 20 seconds" and the WLAN page
+    # could not be turned on. The device is loaded first and the interface
+    # waited for after the supplicant is up.
+    wl = args.skyward / "crates/skyward/src/wlan.rs"
+    text = wl.read_text()
+    old = """/// How long the supplicant may take to open its control socket.
+const SOCKET_WAIT: Duration = Duration::from_secs(10);"""
+    new = """/// How long the supplicant may take to open its control socket. On a chip
+/// whose driver the supplicant starts, this also covers the wait for the
+/// interface, the firmware loading meanwhile.
+const SOCKET_WAIT: Duration = Duration::from_secs(20);"""
+    if old not in text:
+        raise SystemExit(f"{wl}: SOCKET_WAIT not found")
+    text = text.replace(old, new, 1)
+    old = """/// Load the driver where its interface is not there yet, and bring the
+/// interface up.
+fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {"""
+    new = """/// Load the driver where its interface is not there yet. The interface is
+/// waited for in `wait_interface`, once the supplicant has started the
+/// hardware.
+fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {"""
+    if old not in text:
+        raise SystemExit(f"{wl}: bring_up doc not found")
+    text = text.replace(old, new, 1)
+    old = """        let until = Instant::now() + INTERFACE_WAIT;
+        while !net.exists() {
+            ensure!(Instant::now() < until, "the driver made no {} in {} seconds", cfg.interface, INTERFACE_WAIT.as_secs());
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+    iface::set_up(&cfg.interface, true)
+}
+"""
+    new = """    }
+    Ok(())
+}
+
+/// Wait for the interface the driver makes, and bring it up. This comes
+/// after the supplicant is started: on MTK's chip the driver makes its
+/// interface only once the supplicant has started the hardware over
+/// nl80211, so a wait before that waits for nothing.
+fn wait_interface(cfg: &Config) -> Result<()> {
+    let net = Path::new("/sys/class/net").join(&cfg.interface);
+    let until = Instant::now() + INTERFACE_WAIT;
+    while !net.exists() {
+        ensure!(Instant::now() < until, "the driver made no {} in {} seconds", cfg.interface, INTERFACE_WAIT.as_secs());
+        thread::sleep(Duration::from_millis(100));
+    }
+    iface::set_up(&cfg.interface, true)
+}
+"""
+    if old not in text:
+        raise SystemExit(f"{wl}: interface wait not found")
+    text = text.replace(old, new, 1)
+    old = """    fn start(&self) -> Result<Running> {
+        bring_up(&self.cfg, &self.modules)?;
+        let mut child = start_supplicant(&self.cfg, self.libraries.as_deref())?;
+        let socket = Path::new(HOME).join("sockets").join(&self.cfg.interface);
+        let connected = (|| -> Result<(Control, Control)> {
+            let control = Control::open(&socket)?;"""
+    new = """    fn start(&self) -> Result<Running> {
+        bring_up(&self.cfg, &self.modules)?;
+        // The supplicant comes before the wait for the interface: a chip
+        // whose driver it starts makes it only then, and the wait that used
+        // to come first never ended.
+        let mut child = start_supplicant(&self.cfg, self.libraries.as_deref())?;
+        let socket = Path::new(HOME).join("sockets").join(&self.cfg.interface);
+        let connected = (|| -> Result<(Control, Control)> {
+            wait_interface(&self.cfg)?;
+            let control = Control::open(&socket)?;"""
+    if old not in text:
+        raise SystemExit(f"{wl}: start order not found")
+    text = text.replace(old, new, 1)
+    wl.write_text(text)
+
+    print("patched ui/surface/input/secure/keystore + HIDL keymaster 4.0 + wlan start order")
 
 
 if __name__ == "__main__":
