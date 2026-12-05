@@ -2909,6 +2909,35 @@ fn systems_install(file: &Path, size: Option<u64>, dry: bool) -> Result<()> {
 '''
     mn.write_text(text)
 
+    # A phone that starts its system in one stage has no init_boot
+    # partition: chopin is one. The systems page still has to read what room
+    # the data partition has, and to say why a second system cannot be
+    # started there, instead of failing on a partition the phone has not.
+    sy = args.skyward / "crates/skyward-systems/src/install.rs"
+    text = sy.read_text()
+    old = """        let size = |name: &str| skyward_block::size_bytes(store::partition(by_name(), name, slot));"""
+    new = """        let size = |name: &str| -> Result<u64> {
+            let at = store::partition(by_name(), name, slot);
+            match (skyward_block::size_bytes(&at), at.exists()) {
+                (Ok(bytes), _) => Ok(bytes),
+                (Err(_), false) => Ok(0),
+                (Err(e), true) => Err(e),
+            }
+        };"""
+    if old not in text:
+        raise SystemExit(f"{sy}: the room's partition sizes not found")
+    text = text.replace(old, new, 1)
+    old = """        ensure!(size <= room, "the data partition has room for {room} bytes, less than {size}");"""
+    new = """        ensure!(size <= room, "the data partition has room for {room} bytes, less than {size}");
+        ensure!(
+            store::partition(by_name(), store::INIT_BOOT, slot).exists(),
+            "this phone has no init_boot partition, and a second system is started from one: it cannot be installed here"
+        );"""
+    if old not in text:
+        raise SystemExit(f"{sy}: the room's check not found")
+    text = text.replace(old, new, 1)
+    sy.write_text(text)
+
     print("patched ui/surface/input/secure/keystore + HIDL keymaster 4.0 + wlan start order + wipe/backup/install/part/files/settings/systems commands")
 
 
