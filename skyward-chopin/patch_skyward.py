@@ -2398,7 +2398,13 @@ fn drive_installer(installer: skyward_install::Installer, script: bool, dry: boo
     /// does: a file on the phone, answered as the page would be.
     #[cfg(target_os = "android")]
     Install {"""
-    new = """    /// Check a partition's filesystem and fix what is wrong, or make it
+    new = """    /// Look at, copy, move, rename and delete files, as the files page does.
+    #[cfg(target_os = "android")]
+    Files {
+        #[command(subcommand)]
+        work: FilesWork,
+    },
+    /// Check a partition's filesystem and fix what is wrong, or make it
     /// afresh as another filesystem.
     #[cfg(target_os = "android")]
     Part {
@@ -2419,6 +2425,8 @@ fn drive_installer(installer: skyward_install::Installer, script: bool, dry: boo
     old = """        #[cfg(target_os = "android")]
         Cmd::Install { file, script, keep, signed, dry } => install(file, script, keep, signed, dry),"""
     new = """        #[cfg(target_os = "android")]
+        Cmd::Files { work } => files(work),
+        #[cfg(target_os = "android")]
         Cmd::Part { name, remake } => part_filesystem(name, remake),
         #[cfg(target_os = "android")]
         Cmd::Install { file, script, keep, signed, dry } => install(file, script, keep, signed, dry),"""
@@ -2468,6 +2476,98 @@ fn part_filesystem(name: String, remake: Option<String>) -> Result<()> {
                 }
             }
         }
+    }
+    Ok(())
+}
+'''
+    text = text.rstrip() + "\n" + r'''
+#[cfg(target_os = "android")]
+#[derive(Subcommand)]
+enum FilesWork {
+    /// List what these folders hold.
+    List { paths: Vec<PathBuf> },
+    /// Delete these entries, the folders with all they hold.
+    Delete { paths: Vec<PathBuf> },
+    /// Copy these into a folder.
+    Copy {
+        /// The folder they go into.
+        into: PathBuf,
+        sources: Vec<PathBuf>,
+    },
+    /// Move these into a folder.
+    Move {
+        /// The folder they go into.
+        into: PathBuf,
+        sources: Vec<PathBuf>,
+    },
+    /// Make a folder, and the folders above it that are missing.
+    Mkdir { path: PathBuf },
+    /// Give an entry another name where it is.
+    Rename { path: PathBuf, name: String },
+    /// Print the start of a file.
+    Read { path: PathBuf },
+}
+
+#[cfg(target_os = "android")]
+fn files(work: FilesWork) -> Result<()> {
+    use skyward_files::{Clash, Ownership};
+
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut tell = |p: skyward_files::Progress| {
+        if p.total_entries == 0 || p.entries == p.total_entries {
+            println!("  {} entries, {} of {} bytes", p.entries, p.bytes, p.total_bytes);
+        }
+    };
+    match work {
+        FilesWork::List { paths } => {
+            for path in &paths {
+                if paths.len() > 1 {
+                    println!("{}:", path.display());
+                }
+                let mut entries: Vec<_> = std::fs::read_dir(path)
+                    .with_context(|| format!("read {}", path.display()))?
+                    .filter_map(|entry| entry.ok())
+                    .collect();
+                entries.sort_by_key(|entry| entry.file_name());
+                for entry in entries {
+                    let md = entry.metadata()?;
+                    let kind = if md.is_dir() {
+                        "d"
+                    } else if md.file_type().is_symlink() {
+                        "l"
+                    } else {
+                        "-"
+                    };
+                    println!("{kind} {:>12} {}", md.len(), entry.file_name().to_string_lossy());
+                }
+            }
+        }
+        FilesWork::Delete { paths } => {
+            skyward_files::delete(&paths, &cancel, &mut tell)?;
+            println!("deleted");
+        }
+        FilesWork::Copy { into, sources } => {
+            let ownership = ownership_of(&into);
+            skyward_files::copy(&sources, &into, Clash::Replace, ownership, &cancel, &mut tell)?;
+            println!("copied");
+        }
+        FilesWork::Move { into, sources } => {
+            let ownership = ownership_of(&into);
+            skyward_files::move_into(&sources, &into, Clash::Replace, ownership, &cancel, &mut tell)?;
+            println!("moved");
+        }
+        FilesWork::Mkdir { path } => {
+            skyward_files::make_folders(&path, Ownership::Folder)?;
+            println!("made {}", path.display());
+        }
+        FilesWork::Rename { path, name } => {
+            let at = skyward_files::rename(&path, &name)?;
+            println!("now {}", at.display());
+        }
+        FilesWork::Read { path } => match skyward_files::read_up_to(&path, 4096)? {
+            Some(bytes) => print!("{}", String::from_utf8_lossy(&bytes)),
+            None => println!("{} is not a file", path.display()),
+        },
     }
     Ok(())
 }
