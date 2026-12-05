@@ -2491,12 +2491,14 @@ enum FilesWork {
     /// Copy these into a folder.
     Copy {
         /// The folder they go into.
+        #[arg(long)]
         into: PathBuf,
         sources: Vec<PathBuf>,
     },
     /// Move these into a folder.
     Move {
         /// The folder they go into.
+        #[arg(long)]
         into: PathBuf,
         sources: Vec<PathBuf>,
     },
