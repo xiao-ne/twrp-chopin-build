@@ -1873,7 +1873,107 @@ fn wait_interface(cfg: &Config) -> Result<()> {
     text = text.replace(old, new, 1)
     wl.write_text(text)
 
-    print("patched ui/surface/input/secure/keystore + HIDL keymaster 4.0 + wlan start order")
+    # A recovery is often told what to do by a script rather than by a finger,
+    # and erasing a part of the phone was only offered by the pages. Give it a
+    # command, with a dry run so a script can ask what would go first.
+    mn = args.skyward / "crates/skyward/src/main.rs"
+    text = mn.read_text()
+    old = """    /// Drive the panel and touchscreen with the recovery UI.
+    #[cfg(target_os = "android")]
+    Ui {"""
+    new = """    /// Erase parts of the phone, or make it as it came: the data partition,
+    /// the cache, /metadata, each app's files, the files users share.
+    #[cfg(target_os = "android")]
+    Wipe {
+        /// What to erase, separated by commas: all, data, cache, metadata,
+        /// appdata, media, appcaches, systemcaches, art, logs, updates.
+        #[arg(long, value_delimiter = ',', default_value = "all")]
+        parts: Vec<String>,
+        /// Make the data partition afresh as this filesystem, f2fs or ext4.
+        #[arg(long)]
+        reformat: Option<String>,
+        /// Say what would be erased and change nothing.
+        #[arg(long)]
+        dry: bool,
+    },
+    /// Drive the panel and touchscreen with the recovery UI.
+    #[cfg(target_os = "android")]
+    Ui {"""
+    if old not in text:
+        raise SystemExit(f"{mn}: Ui subcommand not found")
+    text = text.replace(old, new, 1)
+    old = """        #[cfg(target_os = "android")]
+        Cmd::Ui { config, font, mono, unlock, dump } => {"""
+    new = """        #[cfg(target_os = "android")]
+        Cmd::Wipe { parts, reformat, dry } => wipe(parts, reformat, dry),
+        #[cfg(target_os = "android")]
+        Cmd::Ui { config, font, mono, unlock, dump } => {"""
+    if old not in text:
+        raise SystemExit(f"{mn}: Ui dispatch not found")
+    text = text.replace(old, new, 1)
+    text = text.rstrip() + "\n" + r'''
+#[cfg(target_os = "android")]
+fn wipe(parts: Vec<String>, reformat: Option<String>, dry: bool) -> Result<()> {
+    use crate::wipe::{self, Event, Step};
+
+    let named = |part: &str| -> Result<Step> {
+        Ok(match part {
+            "data" => Step::Data,
+            "cache" => Step::Cache,
+            "metadata" => Step::Metadata,
+            "appdata" => Step::AppData,
+            "media" => Step::Media,
+            "appcaches" => Step::AppCaches,
+            "systemcaches" => Step::SystemCaches,
+            "art" => Step::Art,
+            "logs" => Step::Logs,
+            "updates" => Step::Updates,
+            other => anyhow::bail!(
+                "no part called {other}: all, data, cache, metadata, appdata, media, appcaches, systemcaches, art, logs, updates"
+            ),
+        })
+    };
+    let told = |stop: wipe::Stop| anyhow::anyhow!("{}", wipe::said(&stop));
+    let show = |steps: &[Step]| {
+        println!("what would be erased:");
+        for step in steps {
+            println!("  {step:?}");
+        }
+    };
+    let mut tell = |event: Event| match event {
+        Event::At(step) => println!("erasing {step:?}"),
+        Event::Progress(done, of) => println!("  {done} of {of}"),
+        Event::Opened(opening) => println!("the data partition opened: {opening:?}"),
+        Event::Ended(result) => match result {
+            Ok(()) => println!("erased"),
+            Err(stop) => eprintln!("stopped: {}", wipe::said(&stop)),
+        },
+    };
+
+    if parts.iter().any(|p| p == "all") {
+        let plan = wipe::factory_reset(reformat).map_err(told)?;
+        show(&plan.steps());
+        if dry {
+            return Ok(());
+        }
+        plan.carry_out(false, &mut tell).map_err(told)
+    } else {
+        let wanted = parts.iter().map(|p| named(p)).collect::<Result<Vec<_>>>()?;
+        if wanted.is_empty() {
+            anyhow::bail!("nothing to erase: say what, such as --parts data or --parts all");
+        }
+        let plan = wipe::parts(wanted, &[], reformat).map_err(told)?;
+        show(&plan.steps());
+        if dry {
+            return Ok(());
+        }
+        plan.carry_out(&mut tell).map_err(told)
+    }
+}
+'''
+    mn.write_text(text)
+
+    print("patched ui/surface/input/secure/keystore + HIDL keymaster 4.0 + wlan start order + wipe command")
 
 
 if __name__ == "__main__":
