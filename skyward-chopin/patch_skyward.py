@@ -1943,7 +1943,7 @@ fn wipe(parts: Vec<String>, reformat: Option<String>, dry: bool) -> Result<()> {
     let mut tell = |event: Event| match event {
         Event::At(step) => println!("erasing {step:?}"),
         Event::Progress(done, of) => println!("  {done} of {of}"),
-        Event::Opened(opening) => println!("the data partition opened: {opening:?}"),
+        Event::Opened(_) => println!("the data partition opened"),
         Event::Ended(result) => match result {
             Ok(()) => println!("erased"),
             Err(stop) => eprintln!("stopped: {}", wipe::said(&stop)),
