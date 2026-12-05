@@ -69,6 +69,51 @@ jobs:
         shell: bash
         run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward
 
+      - name: Build the supplicant from upstream hostap
+        shell: bash
+        env:
+          NDK: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -e
+          TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TC/aarch64-linux-android30-clang"
+          LIB="$(mktemp -d)"
+          # The nl80211 driver needs libnl; build it for the phone, statically.
+          curl -fsSL -o /tmp/libnl.tgz \
+            https://github.com/thom311/libnl/releases/download/libnl3_7_0/libnl-3.7.0.tar.gz
+          tar xzf /tmp/libnl.tgz -C /tmp
+          (
+            cd /tmp/libnl-3.7.0
+            CC="$CC" AR="$TC/llvm-ar" RANLIB="$TC/llvm-ranlib" \
+              ./configure --host=aarch64-linux-android --prefix="$LIB" \
+                --disable-shared --enable-static --disable-cli
+            make -j"$(nproc)"
+            make install
+          )
+          # The supplicant itself, with the control interface a recovery drives.
+          curl -fsSL -o /tmp/wpa.tgz https://w1.fi/releases/wpa_supplicant-2.10.tar.gz
+          tar xzf /tmp/wpa.tgz -C /tmp
+          cd /tmp/wpa_supplicant-2.10/wpa_supplicant
+          cat > .config <<EOF
+          CONFIG_DRIVER_NL80211=y
+          CONFIG_LIBNL32=y
+          CONFIG_CTRL_IFACE=y
+          CONFIG_CTRL_IFACE_UNIX=y
+          CONFIG_TLS=internal
+          CONFIG_IEEE80211N=y
+          CONFIG_IEEE80211AC=y
+          CONFIG_SME=y
+          CONFIG_SAE=y
+          CONFIG_NO_RANDOM_POOL=y
+          EOF
+          PKG_CONFIG_PATH="$LIB/lib/pkgconfig" \
+            make -j"$(nproc)" wpa_supplicant CC="$CC" AR="$TC/llvm-ar"
+          "$TC/llvm-strip" --strip-debug wpa_supplicant
+          mkdir -p "$GITHUB_WORKSPACE/wpa"
+          cp wpa_supplicant "$GITHUB_WORKSPACE/wpa/wpa_supplicant"
+          file "$GITHUB_WORKSPACE/wpa/wpa_supplicant" || true
+          ls -l "$GITHUB_WORKSPACE/wpa/wpa_supplicant"
+
       - name: Build the static second-system init
         working-directory: build/skyward
         shell: bash
@@ -120,6 +165,7 @@ jobs:
             --mono ../build/skyward/resources/fonts/KirkMono-Regular.ttf \
             --mono-license ../build/skyward/resources/fonts/KirkMono-OFL.txt \
             --mtp-rc ../build/skyward/crates/skyward-pack/src/mtp.rc \
+            --supplicant ../wpa/wpa_supplicant \
             "${extra[@]}"
           ../build/skyward-chopin/magiskboot repack ../boot-base.img ../out/skyward-chopin.img
 
