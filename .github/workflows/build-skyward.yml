@@ -85,6 +85,7 @@ jobs:
           (
             cd /tmp/libnl-3.7.0
             CC="$CC" AR="$TC/llvm-ar" RANLIB="$TC/llvm-ranlib" \
+              ac_cv_lib_pthread_pthread_create=yes \
               ./configure --host=aarch64-linux-android --prefix="$LIB" \
                 --disable-shared --enable-static --disable-cli
             make -j"$(nproc)"
