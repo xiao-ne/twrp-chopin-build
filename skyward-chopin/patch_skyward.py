@@ -2354,7 +2354,87 @@ fn install(file: PathBuf, script: bool, keep: bool, signed: bool, dry: bool) -> 
 '''
     mn.write_text(text)
 
-    print("patched ui/surface/input/secure/keystore + HIDL keymaster 4.0 + wlan start order + wipe/backup/install commands")
+    old = """    /// Install a package, an image or an update the way the install page
+    /// does: a file on the phone, answered as the page would be.
+    #[cfg(target_os = "android")]
+    Install {"""
+    new = """    /// Check a partition's filesystem and fix what is wrong, or make it
+    /// afresh as another filesystem.
+    #[cfg(target_os = "android")]
+    Part {
+        /// The partition, by the name the phone's table gives it, such as
+        /// cache, metadata or data.
+        name: String,
+        /// Make its filesystem afresh as this one instead of checking it.
+        #[arg(long)]
+        remake: Option<String>,
+    },
+    /// Install a package, an image or an update the way the install page
+    /// does: a file on the phone, answered as the page would be.
+    #[cfg(target_os = "android")]
+    Install {"""
+    if old not in text:
+        raise SystemExit(f"{mn}: Install subcommand not found")
+    text = text.replace(old, new, 1)
+    old = """        #[cfg(target_os = "android")]
+        Cmd::Install { file, script, keep, signed, dry } => install(file, script, keep, signed, dry),"""
+    new = """        #[cfg(target_os = "android")]
+        Cmd::Part { name, remake } => part_filesystem(name, remake),
+        #[cfg(target_os = "android")]
+        Cmd::Install { file, script, keep, signed, dry } => install(file, script, keep, signed, dry),"""
+    if old not in text:
+        raise SystemExit(f"{mn}: Install dispatch not found")
+    text = text.replace(old, new, 1)
+    text = text.rstrip() + "\n" + r'''
+#[cfg(target_os = "android")]
+fn part_filesystem(name: String, remake: Option<String>) -> Result<()> {
+    use crate::partwork::{self, Event, Task};
+
+    let part = if name == "data" {
+        partwork::Part::Data
+    } else {
+        let point = format!("/{name}");
+        let entry = skyward_block::fstab::read(&point)?
+            .into_iter()
+            .next()
+            .with_context(|| format!("the phone's table has no {point}"))?;
+        partwork::Part::Entry(entry)
+    };
+    let task = match &remake {
+        Some(filesystem) => {
+            println!("making {name} afresh as {filesystem}");
+            Task::Remake(part, filesystem.clone())
+        }
+        None => {
+            println!("checking {name} and fixing what is wrong");
+            Task::Repair(part)
+        }
+    };
+    let worker = partwork::Worker::start(task)?;
+    let mut ended = false;
+    while !ended {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        for event in worker.events() {
+            match event {
+                Event::Listed(names) => println!("{} on the way: {names:?}", names.len()),
+                Event::At(at) => println!("  working on {at}"),
+                Event::Ended(at, item, said) => println!("  {at} ended {item:?} {said}"),
+                Event::Done(result) => {
+                    match result {
+                        Ok(()) => println!("done"),
+                        Err(stop) => eprintln!("stopped: {stop:?}"),
+                    }
+                    ended = true;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+'''
+    mn.write_text(text)
+
+    print("patched ui/surface/input/secure/keystore + HIDL keymaster 4.0 + wlan start order + wipe/backup/install/part commands")
 
 
 if __name__ == "__main__":
