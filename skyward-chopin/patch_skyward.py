@@ -1773,6 +1773,32 @@ const SOCKET_WAIT: Duration = Duration::from_secs(20);"""
     if old not in text:
         raise SystemExit(f"{wl}: SOCKET_WAIT not found")
     text = text.replace(old, new, 1)
+    old = """/// How long the supplicant gets to end once asked to.
+const END_WAIT: Duration = Duration::from_secs(3);"""
+    new = """/// How long the supplicant gets to end once asked to.
+const END_WAIT: Duration = Duration::from_secs(3);
+
+/// How long a file a write asks for may take to appear. The node of a driver
+/// that was just loaded is made by ueventd a moment after it registers.
+const WRITE_WAIT: Duration = Duration::from_secs(8);"""
+    if old not in text:
+        raise SystemExit(f"{wl}: END_WAIT not found")
+    text = text.replace(old, new, 1)
+    old = """        for w in &cfg.writes {
+            fs::write(&w.path, &w.value).with_context(|| format!("write {} to {}", w.value, w.path))?;
+        }"""
+    new = """        for w in &cfg.writes {
+            // A node the driver just registered is made by ueventd a moment
+            // later, so a write may have to wait for what it writes to.
+            let until = Instant::now() + WRITE_WAIT;
+            while !Path::new(&w.path).exists() && Instant::now() < until {
+                thread::sleep(Duration::from_millis(100));
+            }
+            fs::write(&w.path, &w.value).with_context(|| format!("write {} to {}", w.value, w.path))?;
+        }"""
+    if old not in text:
+        raise SystemExit(f"{wl}: writes block not found")
+    text = text.replace(old, new, 1)
     old = """/// Load the driver where its interface is not there yet, and bring the
 /// interface up.
 fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {"""
