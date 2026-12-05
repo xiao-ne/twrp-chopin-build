@@ -78,6 +78,13 @@ jobs:
           TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
           CC="$TC/aarch64-linux-android30-clang"
           LIB="$(mktemp -d)"
+          # bionic keeps the pthread functions in libc and has no libpthread,
+          # which the configure scripts below test for; an empty one satisfies
+          # the test and nothing needs it at run time.
+          mkdir -p /tmp/pthread
+          printf 'int __pthread_stub(void) { return 0; }\n' > /tmp/pthread/s.c
+          "$CC" -shared -fPIC /tmp/pthread/s.c -o /tmp/pthread/libpthread.so
+          export LDFLAGS="-L/tmp/pthread"
           # The nl80211 driver needs libnl; build it for the phone, statically.
           curl -fsSL -o /tmp/libnl.tgz \
             https://github.com/thom311/libnl/releases/download/libnl3_7_0/libnl-3.7.0.tar.gz
@@ -85,7 +92,6 @@ jobs:
           (
             cd /tmp/libnl-3.7.0
             CC="$CC" AR="$TC/llvm-ar" RANLIB="$TC/llvm-ranlib" \
-              ac_cv_lib_pthread_pthread_create=yes \
               ./configure --host=aarch64-linux-android --prefix="$LIB" \
                 --disable-shared --enable-static --disable-cli
             make -j"$(nproc)"
