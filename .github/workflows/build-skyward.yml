@@ -84,6 +84,8 @@ jobs:
           mkdir -p /tmp/pthread
           printf 'int __pthread_stub(void) { return 0; }\n' > /tmp/pthread/s.c
           "$CC" -shared -fPIC /tmp/pthread/s.c -o /tmp/pthread/libpthread.so
+          # librt is in libc as well.
+          cp /tmp/pthread/libpthread.so /tmp/pthread/librt.so
           export LDFLAGS="-L/tmp/pthread"
           # The nl80211 driver needs libnl; build it for the phone, statically.
           curl -fsSL -o /tmp/libnl.tgz \
@@ -113,9 +115,11 @@ jobs:
           CONFIG_SME=y
           CONFIG_SAE=y
           CONFIG_NO_RANDOM_POOL=y
+          CONFIG_INTERNAL_LIBTOMMATH=y
           EOF
           PKG_CONFIG_PATH="$LIB/lib/pkgconfig" \
-            make -j"$(nproc)" wpa_supplicant CC="$CC" AR="$TC/llvm-ar"
+            make -j"$(nproc)" wpa_supplicant CC="$CC" AR="$TC/llvm-ar" \
+              LIBS="-L$LIB/lib -lnl-3 -lnl-genl-3 -L/tmp/pthread"
           "$TC/llvm-strip" --strip-debug wpa_supplicant
           mkdir -p "$GITHUB_WORKSPACE/wpa"
           cp wpa_supplicant "$GITHUB_WORKSPACE/wpa/wpa_supplicant"
