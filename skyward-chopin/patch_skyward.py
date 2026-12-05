@@ -1768,8 +1768,9 @@ impl keystore::Decryptor for keymint::KeyService<'_> {
 const SOCKET_WAIT: Duration = Duration::from_secs(10);"""
     new = """/// How long the supplicant may take to open its control socket. On a chip
 /// whose driver the supplicant starts, this also covers the wait for the
-/// interface, the firmware loading meanwhile.
-const SOCKET_WAIT: Duration = Duration::from_secs(20);"""
+/// interface, the firmware loading meanwhile; on MTK it covers the wrapper's
+/// power-on and calibration as well.
+const SOCKET_WAIT: Duration = Duration::from_secs(60);"""
     if old not in text:
         raise SystemExit(f"{wl}: SOCKET_WAIT not found")
     text = text.replace(old, new, 1)
