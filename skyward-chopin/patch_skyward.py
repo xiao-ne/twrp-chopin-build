@@ -2275,7 +2275,11 @@ fn sideload(script: bool, keep: bool, signed: bool) -> Result<()> {
 
     let installer = Installer::start(Box::new(|| Ok(())), Options { keep, signed })?;
     println!("waiting for a computer to send a package over adb sideload");
-    drive_installer(installer, script, false)
+    let outcome = drive_installer(installer, script, false);
+    // Hand the port back to what it offers at rest, however the install
+    // ended, so the recovery is reachable again over adb.
+    let _ = skyward_sys::usb::switch(skyward_sys::usb::resting(), std::time::Duration::from_secs(5));
+    outcome
 }
 
 /// Answer the installer the way the pages would, until it ends.
