@@ -1973,7 +1973,238 @@ fn wipe(parts: Vec<String>, reformat: Option<String>, dry: bool) -> Result<()> {
 '''
     mn.write_text(text)
 
-    print("patched ui/surface/input/secure/keystore + HIDL keymaster 4.0 + wlan start order + wipe command")
+    old = """    /// Erase parts of the phone, or make it as it came: the data partition,
+    /// the cache, /metadata, each app's files, the files users share.
+    #[cfg(target_os = "android")]
+    Wipe {"""
+    new = """    /// Back the phone up into a folder, the way the backup page does.
+    #[cfg(target_os = "android")]
+    Backup {
+        /// The folder the backups live in; this one goes into a folder of
+        /// its own there.
+        #[arg(long, default_value = "/sdcard/Skyward")]
+        to: PathBuf,
+        /// Which parts, separated by commas: all, boot, system, data, media,
+        /// efs.
+        #[arg(long, value_delimiter = ',', default_value = "all")]
+        parts: Vec<String>,
+        /// Pack each file as it goes.
+        #[arg(long)]
+        compress: bool,
+        /// Read the backup back after making it.
+        #[arg(long)]
+        verify: bool,
+        /// Say what would be taken and change nothing.
+        #[arg(long)]
+        dry: bool,
+        /// Device configuration, which names the partitions a backup leaves
+        /// out.
+        #[arg(long, default_value = "/skyward/device.toml")]
+        config: String,
+    },
+    /// Put the parts of a backup back.
+    #[cfg(target_os = "android")]
+    Restore {
+        /// The backup's own folder, the one holding its manifest.
+        from: PathBuf,
+        /// Which parts, separated by commas; with none, all the backup holds.
+        #[arg(long, value_delimiter = ',')]
+        parts: Vec<String>,
+        /// Say what would be written and change nothing.
+        #[arg(long)]
+        dry: bool,
+        /// Device configuration.
+        #[arg(long, default_value = "/skyward/device.toml")]
+        config: String,
+    },
+    /// Erase parts of the phone, or make it as it came: the data partition,
+    /// the cache, /metadata, each app's files, the files users share.
+    #[cfg(target_os = "android")]
+    Wipe {"""
+    if old not in text:
+        raise SystemExit(f"{mn}: Wipe subcommand not found")
+    text = text.replace(old, new, 1)
+    old = """        #[cfg(target_os = "android")]
+        Cmd::Wipe { parts, reformat, dry } => wipe(parts, reformat, dry),"""
+    new = """        #[cfg(target_os = "android")]
+        Cmd::Backup { to, parts, compress, verify, dry, config } => back_up(to, parts, compress, verify, dry, &config),
+        #[cfg(target_os = "android")]
+        Cmd::Restore { from, parts, dry, config } => restore(from, parts, dry, &config),
+        #[cfg(target_os = "android")]
+        Cmd::Wipe { parts, reformat, dry } => wipe(parts, reformat, dry),"""
+    if old not in text:
+        raise SystemExit(f"{mn}: Wipe dispatch not found")
+    text = text.replace(old, new, 1)
+    text = text.rstrip() + "\n" + r'''
+#[cfg(target_os = "android")]
+fn part_mask(names: &[String], all: [bool; 5]) -> Result<[bool; 5]> {
+    if names.iter().any(|n| n == "all") {
+        return Ok(all);
+    }
+    let mut mask = [false; 5];
+    for name in names {
+        let at = match name.as_str() {
+            "boot" => 0usize,
+            "system" => 1,
+            "data" => 2,
+            "media" => 3,
+            "efs" => 4,
+            other => anyhow::bail!("no part called {other}: all, boot, system, data, media, efs"),
+        };
+        mask[at] = true;
+    }
+    Ok(mask)
+}
+
+/// Whether what goes into `into` keeps the owner it had, or has one given as
+/// the system gives them, or the shared storage's own. Read the way the
+/// backup page reads it.
+#[cfg(target_os = "android")]
+fn ownership_of(into: &Path) -> skyward_files::Ownership {
+    use skyward_crypto::data;
+    let at = Path::new(data::MOUNT);
+    if !skyward_block::mount::is_mount_point(at).unwrap_or(false) {
+        return skyward_files::Ownership::Kept;
+    }
+    let real = std::fs::canonicalize(into).unwrap_or_else(|_| into.to_path_buf());
+    let shared = [data::SHARED_STORAGE, data::SDCARD].iter().any(|s| real.starts_with(s));
+    if shared { skyward_files::Ownership::Shared } else { skyward_files::Ownership::Folder }
+}
+
+#[cfg(target_os = "android")]
+fn back_up(to: PathBuf, parts: Vec<String>, compress: bool, verify: bool, dry: bool, config: &str) -> Result<()> {
+    use crate::backup::{self, BackupTask, End, Event, Task};
+
+    let cfg = DeviceConfig::load(config)?;
+    let info = skyward_info::collect(&cfg)?;
+    let mask = part_mask(&parts, [true; 5])?;
+    let made = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let stamp = made.to_string();
+    println!("into  = {}", to.join(&stamp).display());
+    println!("parts = {mask:?}");
+    if dry {
+        return Ok(());
+    }
+    let task = BackupTask {
+        parts: mask,
+        into: to.clone(),
+        stamp,
+        ownership: ownership_of(&to),
+        compress,
+        verify,
+        remount: None,
+        made,
+        device: cfg.device.codename.clone(),
+        system: info.os_version.clone(),
+        android: info.android.clone(),
+        efs: cfg.backup.efs.clone(),
+        skipped: cfg.backup.data_skipped.clone(),
+    };
+    let worker = backup::Worker::start(Task::Backup(task))?;
+    let mut ended = false;
+    while !ended {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        for event in worker.events() {
+            match event {
+                Event::Plan(plan) => {
+                    println!("what it takes:");
+                    for (name, bytes) in &plan {
+                        println!("  {name}: {bytes} bytes");
+                    }
+                }
+                Event::At { item, done, of, checking } => {
+                    if of == 0 || done == of {
+                        println!("  item {item}: {done}/{of}{}", if checking { " (checking)" } else { "" });
+                    }
+                }
+                Event::Ended(end) => {
+                    match end {
+                        End::Saved(folder) => println!("saved to {}", folder.display()),
+                        End::Restored { .. } => println!("restored"),
+                        End::Stopped => println!("stopped"),
+                        End::Refused(refusal) => eprintln!("refused: {refusal}"),
+                        End::Failed(why) => eprintln!("failed: {why}"),
+                    }
+                    ended = true;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "android")]
+fn restore(from: PathBuf, parts: Vec<String>, dry: bool, config: &str) -> Result<()> {
+    use crate::backup::{self, End, Event, RestoreTask, Task};
+
+    let cfg = DeviceConfig::load(config)?;
+    let info = skyward_info::collect(&cfg)?;
+    let manifest = skyward_backup::Manifest::read(&from)?;
+    let mask = if parts.is_empty() {
+        manifest.parts()
+    } else {
+        part_mask(&parts, manifest.parts())?
+    };
+    println!("from  = {}", from.display());
+    println!("parts = {mask:?}");
+    if dry {
+        return Ok(());
+    }
+    if mask == [false; 5] {
+        anyhow::bail!("this backup holds none of the parts asked for");
+    }
+    let task = RestoreTask {
+        folder: from,
+        parts: mask,
+        device: cfg.device.codename.clone(),
+        android: info.android.clone(),
+        skipped: cfg.backup.data_skipped.clone(),
+        detach: Box::new(|| Ok(())),
+    };
+    let worker = backup::Worker::start(Task::Restore(task))?;
+    let mut ended = false;
+    while !ended {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        for event in worker.events() {
+            match event {
+                Event::Plan(plan) => {
+                    println!("what it writes:");
+                    for (name, bytes) in &plan {
+                        println!("  {name}: {bytes} bytes");
+                    }
+                }
+                Event::At { item, done, of, checking } => {
+                    if of == 0 || done == of {
+                        println!("  item {item}: {done}/{of}{}", if checking { " (checking)" } else { "" });
+                    }
+                }
+                Event::Ended(end) => {
+                    match end {
+                        End::Saved(folder) => println!("saved to {}", folder.display()),
+                        End::Restored { unmade } => {
+                            println!("restored");
+                            for at in unmade {
+                                println!("  not made again: {}", at.display());
+                            }
+                        }
+                        End::Stopped => println!("stopped"),
+                        End::Refused(refusal) => eprintln!("refused: {refusal}"),
+                        End::Failed(why) => eprintln!("failed: {why}"),
+                    }
+                    ended = true;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+'''
+    mn.write_text(text)
+
+    print("patched ui/surface/input/secure/keystore + HIDL keymaster 4.0 + wlan start order + wipe/backup commands")
 
 
 if __name__ == "__main__":
