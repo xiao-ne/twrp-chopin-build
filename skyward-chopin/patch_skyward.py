@@ -2204,7 +2204,157 @@ fn restore(from: PathBuf, parts: Vec<String>, dry: bool, config: &str) -> Result
 '''
     mn.write_text(text)
 
-    print("patched ui/surface/input/secure/keystore + HIDL keymaster 4.0 + wlan start order + wipe/backup commands")
+    old = """    /// Back the phone up into a folder, the way the backup page does.
+    #[cfg(target_os = "android")]
+    Backup {"""
+    new = """    /// Install a package, an image or an update the way the install page
+    /// does: a file on the phone, answered as the page would be.
+    #[cfg(target_os = "android")]
+    Install {
+        /// The package, image or update to install.
+        file: PathBuf,
+        /// Run a zip that installs by its own script; without this such a
+        /// zip is left alone.
+        #[arg(long)]
+        script: bool,
+        /// Go back into the recovery partitions an install writes over.
+        #[arg(long)]
+        keep: bool,
+        /// Take only what the phone's update keys signed.
+        #[arg(long)]
+        signed: bool,
+        /// Say what the file is and change nothing.
+        #[arg(long)]
+        dry: bool,
+    },
+    /// Back the phone up into a folder, the way the backup page does.
+    #[cfg(target_os = "android")]
+    Backup {"""
+    if old not in text:
+        raise SystemExit(f"{mn}: Backup subcommand not found")
+    text = text.replace(old, new, 1)
+    old = """        #[cfg(target_os = "android")]
+        Cmd::Backup { to, parts, compress, verify, dry, config } => back_up(to, parts, compress, verify, dry, &config),"""
+    new = """        #[cfg(target_os = "android")]
+        Cmd::Install { file, script, keep, signed, dry } => install(file, script, keep, signed, dry),
+        #[cfg(target_os = "android")]
+        Cmd::Backup { to, parts, compress, verify, dry, config } => back_up(to, parts, compress, verify, dry, &config),"""
+    if old not in text:
+        raise SystemExit(f"{mn}: Backup dispatch not found")
+    text = text.replace(old, new, 1)
+    text = text.rstrip() + "\n" + r'''
+#[cfg(target_os = "android")]
+fn install(file: PathBuf, script: bool, keep: bool, signed: bool, dry: bool) -> Result<()> {
+    use skyward_install::{Event, Installer, Options, Outcome, Place};
+
+    let installer = Installer::open(file, Box::new(|| Ok(())), Options { keep, signed })?;
+    let current = booted_slot()?;
+    let mut ended = false;
+    while !ended {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        for event in installer.events() {
+            match event {
+                Event::Checking { size } => println!("looking at {size} bytes"),
+                Event::Ready { version, wipe } => {
+                    match &version {
+                        Some(v) => println!("update {v}"),
+                        None => println!("an update package"),
+                    }
+                    if wipe {
+                        println!("it erases the user data before that system starts");
+                    }
+                    if dry {
+                        println!("nothing written: this was a dry run");
+                        installer.cancel()?;
+                        return Ok(());
+                    }
+                    installer.install();
+                }
+                Event::Installing { version } => match &version {
+                    Some(v) => println!("installing {v}"),
+                    None => println!("installing"),
+                },
+                Event::Image { kind, size, partitions } => {
+                    println!("an image of {size} bytes, {kind:?}");
+                    let Some(target) = partitions.first() else {
+                        anyhow::bail!("the image names no partition to go to");
+                    };
+                    let slots = match target.place {
+                        Place::Single => Vec::new(),
+                        Place::Slotted | Place::Logical => vec![current],
+                    };
+                    println!("  it goes into {}", target.name);
+                    if dry {
+                        println!("nothing written: this was a dry run");
+                        installer.cancel()?;
+                        return Ok(());
+                    }
+                    installer.flash(target.name.clone(), slots);
+                }
+                Event::Script => {
+                    println!("a zip that installs by the script inside it");
+                    if !script {
+                        eprintln!("nothing done: pass --script to run a script like this");
+                        installer.cancel()?;
+                        return Ok(());
+                    }
+                    if dry {
+                        println!("nothing written: this was a dry run");
+                        installer.cancel()?;
+                        return Ok(());
+                    }
+                    installer.install();
+                }
+                Event::System { name, version, sizes } => {
+                    println!("a system to install beside the running one: {name} {version}");
+                    let Some(size) = sizes.last().copied() else {
+                        anyhow::bail!("no room offered for {name}");
+                    };
+                    println!("  taking {size} bytes of the room offered");
+                    if dry {
+                        println!("nothing written: this was a dry run");
+                        installer.cancel()?;
+                        return Ok(());
+                    }
+                    installer.install_system(size);
+                }
+                Event::Running => println!("running its script"),
+                Event::Print(line) => println!("  {line}"),
+                Event::Overwriting => println!("writing over the running system"),
+                Event::Reflashed(reflash) => println!("the recovery written back: {reflash:?}"),
+                Event::Finished(outcome) => {
+                    match outcome {
+                        Outcome::Installed { slot, wipe } => println!(
+                            "installed into {} next{}",
+                            slot.suffix(),
+                            if wipe { ", user data erased" } else { "" }
+                        ),
+                        Outcome::Flashed { partition, slots } => {
+                            let said: Vec<&str> = slots.iter().map(|s| s.suffix()).collect();
+                            println!("wrote {partition} into {said:?}");
+                        }
+                        Outcome::Ran { wipe_cache } => {
+                            println!("its script ran{}", if wipe_cache { ", cache to erase" } else { "" })
+                        }
+                        Outcome::SystemInstalled { name } => {
+                            println!("installed {name} beside the running system")
+                        }
+                        Outcome::Cancelled => println!("cancelled"),
+                        Outcome::Refused(refusal) => eprintln!("refused: {refusal:?}"),
+                        Outcome::Failed(failure) => eprintln!("failed: {failure:?}"),
+                    }
+                    ended = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+'''
+    mn.write_text(text)
+
+    print("patched ui/surface/input/secure/keystore + HIDL keymaster 4.0 + wlan start order + wipe/backup/install commands")
 
 
 if __name__ == "__main__":
