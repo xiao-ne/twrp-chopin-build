@@ -1800,6 +1800,18 @@ const WRITE_WAIT: Duration = Duration::from_secs(8);"""
     if old not in text:
         raise SystemExit(f"{wl}: writes block not found")
     text = text.replace(old, new, 1)
+    old = """    let settings = home.join("wpa_supplicant.conf");
+    fs::write(&settings, format!("ctrl_interface={}\\nupdate_config=0\\np2p_disabled=1\\npmf=1\\nsae_pwe=2\\n", sockets.display()))
+        .with_context(|| format!("write {}", settings.display()))?;"""
+    new = """    let settings = home.join("wpa_supplicant.conf");
+    // Only the options every supplicant reads: the ones this phone's own one
+    // takes beyond these are fields it alone knows, and a plain supplicant
+    // turns down the whole file over them.
+    fs::write(&settings, format!("ctrl_interface={}\\nupdate_config=0\\n", sockets.display()))
+        .with_context(|| format!("write {}", settings.display()))?;"""
+    if old not in text:
+        raise SystemExit(f"{wl}: settings file not found")
+    text = text.replace(old, new, 1)
     old = """/// Load the driver where its interface is not there yet, and bring the
 /// interface up.
 fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {"""
