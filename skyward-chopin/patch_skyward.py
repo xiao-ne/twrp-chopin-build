@@ -2831,7 +2831,7 @@ fn systems_read() -> Result<()> {
     match &state.system {
         Some(system) => {
             println!("second     = {} {} ({})", system.name, system.version, system.id);
-            println!("its root   = {} on {}, {} bytes", system.root.file, system.filesystem, system.root.size);
+            println!("its root   = {} on {}, {} bytes", system.root.file.display(), system.filesystem, system.root.size);
             println!("its boot   = store entry {}, boot {}, init_boot {}", system.set.entry, short(&system.set.boot), short(&system.set.init_boot));
         }
         None => println!("second     = none installed"),
