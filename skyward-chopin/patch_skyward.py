@@ -2398,7 +2398,36 @@ fn drive_installer(installer: skyward_install::Installer, script: bool, dry: boo
     /// does: a file on the phone, answered as the page would be.
     #[cfg(target_os = "android")]
     Install {"""
-    new = """    /// Look at, copy, move, rename and delete files, as the files page does.
+    new = """    /// Print what the pages keep between starts, or change what they keep.
+    #[cfg(target_os = "android")]
+    Settings {
+        /// The language the pages speak, as a locale such as zh-CN.
+        #[arg(long)]
+        language: Option<String>,
+        /// The dark pages.
+        #[arg(long)]
+        dark: Option<bool>,
+        /// The brightness slider's place, from 0 to 1.
+        #[arg(long)]
+        brightness: Option<f32>,
+        /// How long the screen stays on with nothing touched, in seconds; 0
+        /// keeps it on.
+        #[arg(long)]
+        screen_off: Option<u64>,
+        /// The time zone the clock keeps, by its name in the tz database.
+        #[arg(long)]
+        time_zone: Option<String>,
+        /// The clock keeps the time zone the installed system is set to.
+        #[arg(long)]
+        follow_system_time_zone: Option<bool>,
+        /// The phone buzzes as the pages are touched.
+        #[arg(long)]
+        vibrate: Option<bool>,
+        /// A computer connected over USB is offered internal storage.
+        #[arg(long)]
+        file_transfer: Option<bool>,
+    },
+    /// Look at, copy, move, rename and delete files, as the files page does.
     #[cfg(target_os = "android")]
     Files {
         #[command(subcommand)]
@@ -2425,6 +2454,19 @@ fn drive_installer(installer: skyward_install::Installer, script: bool, dry: boo
     old = """        #[cfg(target_os = "android")]
         Cmd::Install { file, script, keep, signed, dry } => install(file, script, keep, signed, dry),"""
     new = """        #[cfg(target_os = "android")]
+        Cmd::Settings { language, dark, brightness, screen_off, time_zone, follow_system_time_zone, vibrate, file_transfer } => {
+            settings_kept(
+                language,
+                dark,
+                brightness,
+                screen_off,
+                time_zone,
+                follow_system_time_zone,
+                vibrate,
+                file_transfer,
+            )
+        }
+        #[cfg(target_os = "android")]
         Cmd::Files { work } => files(work),
         #[cfg(target_os = "android")]
         Cmd::Part { name, remake } => part_filesystem(name, remake),
@@ -2571,6 +2613,76 @@ fn files(work: FilesWork) -> Result<()> {
             None => println!("{} is not a file", path.display()),
         },
     }
+    Ok(())
+}
+'''
+    text = text.rstrip() + "\n" + r'''
+#[cfg(target_os = "android")]
+#[allow(clippy::too_many_arguments)]
+fn settings_kept(
+    language: Option<String>,
+    dark: Option<bool>,
+    brightness: Option<f32>,
+    screen_off: Option<u64>,
+    time_zone: Option<String>,
+    follow_system_time_zone: Option<bool>,
+    vibrate: Option<bool>,
+    file_transfer: Option<bool>,
+) -> Result<()> {
+    use crate::settings;
+    use skyward_ui::settings::{Kept, Settings};
+
+    let mut kept = match settings::read()? {
+        Kept::Settings(settings) => *settings,
+        Kept::Nothing => {
+            println!("nothing is kept yet; the pages start as they came");
+            Settings::default()
+        }
+        Kept::Unreadable => {
+            println!("where the settings are kept could not be read, and is left alone");
+            return Ok(());
+        }
+    };
+    let mut changed = false;
+    if let Some(value) = language {
+        kept.spoken = Some(value.clone());
+        kept.language = Some(value);
+        changed = true;
+    }
+    if let Some(value) = dark {
+        kept.dark = value;
+        changed = true;
+    }
+    if let Some(value) = brightness {
+        kept.brightness = value.clamp(0.0, 1.0);
+        changed = true;
+    }
+    if let Some(value) = screen_off {
+        kept.screen_off = value;
+        changed = true;
+    }
+    if let Some(value) = time_zone {
+        kept.time_zone = value;
+        changed = true;
+    }
+    if let Some(value) = follow_system_time_zone {
+        kept.follow_system_time_zone = value;
+        changed = true;
+    }
+    if let Some(value) = vibrate {
+        kept.vibrate = value;
+        changed = true;
+    }
+    if let Some(value) = file_transfer {
+        kept.file_transfer = value;
+        changed = true;
+    }
+    if !changed {
+        println!("{kept:?}");
+        return Ok(());
+    }
+    settings::write(&kept)?;
+    println!("kept");
     Ok(())
 }
 '''
