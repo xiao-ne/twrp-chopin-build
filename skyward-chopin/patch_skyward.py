@@ -2871,6 +2871,14 @@ fn systems_install(file: &Path, size: Option<u64>, dry: bool) -> Result<()> {
     ensure!(skyward_block::mount::is_mount_point(Path::new("/data"))?, "the data partition is not open; run `data` first");
     let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
     let room = install::room_now(slot)?;
+    let init_boot = Path::new(skyward_block::BY_NAME).join(format!("init_boot{}", slot.suffix()));
+    if !init_boot.exists() {
+        bail!(
+            "this phone has no {} partition, and a second system is started from one, so it cannot be installed here; the data partition has {:.1} GB to spare for a root",
+            init_boot.display(),
+            room as f64 / 1_000_000_000.0
+        );
+    }
     let offered = install::sizes(contents.least(), room);
     if offered.is_empty() {
         bail!("the data partition has room for {room} bytes, less than the {} the root takes", contents.least());
