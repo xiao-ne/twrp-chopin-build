@@ -2686,9 +2686,230 @@ fn settings_kept(
     Ok(())
 }
 '''
+    # The second system beside the installed one. The systems page drives
+    # the same calls with the screen held; a script has no page, so reading
+    # the systems, switching between them, installing one from its package
+    # and taking it away are commands of their own.
+    old = """    /// Install a package, an image or an update the way the install page
+    /// does: a file on the phone, answered as the page would be.
+    #[cfg(target_os = "android")]
+    Install {"""
+    new = """    /// Read the second system beside the installed one, switch between the
+    /// two, install the second from its package or take it away, as the
+    /// systems page does.
+    #[cfg(target_os = "android")]
+    Systems {
+        #[command(subcommand)]
+        work: Option<SystemsWork>,
+    },
+    /// Install a package, an image or an update the way the install page
+    /// does: a file on the phone, answered as the page would be.
+    #[cfg(target_os = "android")]
+    Install {"""
+    if old not in text:
+        raise SystemExit(f"{mn}: Systems subcommand insertion point not found")
+    text = text.replace(old, new, 1)
+    old = """        #[cfg(target_os = "android")]
+        Cmd::Install { file, script, keep, signed, dry } => install(file, script, keep, signed, dry),"""
+    new = """        #[cfg(target_os = "android")]
+        Cmd::Systems { work } => systems_work(work),
+        #[cfg(target_os = "android")]
+        Cmd::Install { file, script, keep, signed, dry } => install(file, script, keep, signed, dry),"""
+    if old not in text:
+        raise SystemExit(f"{mn}: Systems dispatch insertion point not found")
+    text = text.replace(old, new, 1)
+    text = text.rstrip() + "\n" + r'''
+#[cfg(target_os = "android")]
+#[derive(Subcommand)]
+enum SystemsWork {
+    /// Read the systems: the installed one, the second where there is one,
+    /// which of the two starts next, and the room there is for another.
+    Read,
+    /// Have one system or the other start next, by writing its boot set into
+    /// the boot partitions; a restart then starts it.
+    Switch {
+        /// "installed", or the second system's id as read.
+        to: String,
+        /// Say what would be written and stop.
+        #[arg(long)]
+        dry: bool,
+    },
+    /// Finish a switch a restart cut off before.
+    Resume,
+    /// Install the second system from its package: a zip of a system.toml, a
+    /// boot image and a root image. Its root goes into the data partition,
+    /// which has to be open.
+    Install {
+        /// The package.
+        file: PathBuf,
+        /// The room its root takes, in whole gigabytes; the least there is
+        /// room for where it is not said.
+        #[arg(long)]
+        size: Option<u64>,
+        /// Say what would be written and stop.
+        #[arg(long)]
+        dry: bool,
+    },
+    /// Take the second system away: its root and the store out of the data
+    /// partition, which has to be open, and its boot set out of the boot
+    /// partitions.
+    Remove {
+        /// Say what would be taken away and stop.
+        #[arg(long)]
+        dry: bool,
+    },
+}
+
+#[cfg(target_os = "android")]
+fn systems_work(work: Option<SystemsWork>) -> Result<()> {
+    use skyward_systems::{install, Who};
+
+    match work.unwrap_or(SystemsWork::Read) {
+        SystemsWork::Read => systems_read(),
+        SystemsWork::Resume => {
+            if install::resume()? {
+                println!("a switch cut off before was finished");
+            } else {
+                println!("no switch was cut off before");
+            }
+            systems_read()
+        }
+        SystemsWork::Switch { to, dry } => {
+            install::resume()?;
+            let state = install::state()?;
+            let who = Who::named(&to, &state).with_context(|| format!("no system named {to:?} is installed"))?;
+            let starting = if state.occupied.is_some() { Who::Other } else { Who::Installed };
+            if starting == who {
+                println!("{to} starts already");
+                return Ok(());
+            }
+            let next = crate::systems::next_slot()?;
+            if dry {
+                println!("would write the boot set into slot {} and have {to} start next", next.suffix());
+                return Ok(());
+            }
+            install::switch_to(next, who)?;
+            println!("the boot set is in slot {}, and {to} starts next", next.suffix());
+            systems_read()
+        }
+        SystemsWork::Remove { dry } => {
+            let state = install::state()?;
+            let Some(system) = &state.system else {
+                println!("no second system is installed");
+                return Ok(());
+            };
+            if dry {
+                println!("would take away {} {} and its root of {} bytes", system.name, system.version, system.root.size);
+                return Ok(());
+            }
+            install::remove()?;
+            println!("taken away");
+            systems_read()
+        }
+        SystemsWork::Install { file, size, dry } => systems_install(&file, size, dry),
+    }
+}
+
+#[cfg(target_os = "android")]
+fn systems_read() -> Result<()> {
+    use skyward_systems::install;
+
+    let size = |bytes: u64| format!("{:.1} GB", bytes as f64 / 1_000_000_000.0);
+    let short = |hash: &str| hash.chars().take(12).collect::<String>();
+    let current = skyward_vab::current_slot()?.context("not an A/B phone")?;
+    let version_prop = DeviceConfig::load("/skyward/device.toml").map(|cfg| cfg.device.os_version_prop).unwrap_or_else(|_| "ro.build.display.id".into());
+    let props = skyward_info::installed_props(current)?;
+    let installed = skyward_systems::installed_name(&props, &version_prop);
+    let state = install::state()?;
+    let changed = match state.system {
+        Some(_) => install::changed(&state, crate::systems::next_slot()?)?,
+        None => false,
+    };
+    let held = install::held(&state, current)?;
+    println!("installed  = {} {}", installed.name, installed.version.as_deref().unwrap_or("(its build says no version)"));
+    println!("slot       = {}", current.suffix());
+    match &state.system {
+        Some(system) => {
+            println!("second     = {} {} ({})", system.name, system.version, system.id);
+            println!("its root   = {} on {}, {} bytes", system.root.file, system.filesystem, system.root.size);
+            println!("its boot   = store entry {}, boot {}, init_boot {}", system.set.entry, short(&system.set.boot), short(&system.set.init_boot));
+        }
+        None => println!("second     = none installed"),
+    }
+    println!("starts     = {}", if state.occupied.is_some() { "the second system" } else { "the installed system" });
+    println!("boot parts = {held:?}");
+    if state.system.is_some() {
+        let said = if changed { "the installed system's vendor_boot or dtbo is not what the second system starts with" } else { "no" };
+        println!("changed    = {said}");
+    }
+    match skyward_block::mount::is_mount_point(Path::new("/data"))? {
+        true => println!("room       = {} for a root, of {} free in the data partition", size(install::room_now(current)?), size(install::free()?)),
+        false => println!("room       = (the data partition is not open; run `data` first)"),
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "android")]
+fn systems_install(file: &Path, size: Option<u64>, dry: bool) -> Result<()> {
+    use anyhow::{bail, ensure};
+    use skyward_systems::install;
+
+    let opened = std::fs::File::open(file).with_context(|| format!("open {}", file.display()))?;
+    let mut zip = zip::ZipArchive::new(std::io::BufReader::with_capacity(1 << 20, opened)).with_context(|| format!("read {} as a zip", file.display()))?;
+    if !skyward_systems::package::is_system(&zip) {
+        bail!("{} is not a second system's package; `identify` says what it is", file.display());
+    }
+    let contents = skyward_systems::package::read(&mut zip)?;
+    println!("the system {} {} ({}), starting {}", contents.manifest.name, contents.manifest.version, contents.manifest.id, contents.manifest.init);
+    let state = install::state()?;
+    if let Some(other) = &state.system {
+        bail!("{} is installed already; take it away first with `systems remove`", other.name);
+    }
+    if state.switching.is_some() {
+        bail!("a switch begun before is not done yet; run `systems resume` first");
+    }
+    ensure!(skyward_block::mount::is_mount_point(Path::new("/data"))?, "the data partition is not open; run `data` first");
+    let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
+    let room = install::room_now(slot)?;
+    let offered = install::sizes(contents.least(), room);
+    if offered.is_empty() {
+        bail!("the data partition has room for {room} bytes, less than the {} the root takes", contents.least());
+    }
+    let gigabytes: Vec<u64> = offered.iter().map(|bytes| bytes / 1_000_000_000).collect();
+    let picked = match size {
+        Some(asked) => {
+            let bytes = asked * 1_000_000_000;
+            ensure!(offered.contains(&bytes), "{asked} GB is not among the sizes there is room for, {gigabytes:?}");
+            bytes
+        }
+        None => offered[0],
+    };
+    println!("its root takes {} bytes in the data partition, of {} bytes there is room for", picked, room);
+    if dry {
+        println!("would install it");
+        return Ok(());
+    }
+    let program = Path::new("/").join(skyward_config::ramdisk::SYSTEM_INIT);
+    let program = std::fs::read(&program).with_context(|| format!("read {}", program.display()))?;
+    let mut told = std::time::Instant::now() - std::time::Duration::from_secs(60);
+    install::install(&mut zip, &contents, picked, &program, slot, &mut |step| {
+        let (what, last) = match step {
+            install::Step::Allocating { done, total } => (format!("setting room aside: {done} of {total} bytes"), done == total),
+            install::Step::Writing { done, total } => (format!("writing the root, then reading it back: {done} of {total} bytes"), done == total),
+            install::Step::Finishing => ("putting the boot set in the store".to_string(), true),
+        };
+        if last || told.elapsed().as_secs() >= 10 {
+            println!("  {what}");
+            told = std::time::Instant::now();
+        }
+    })?;
+    println!("installed; `systems switch {}` has it start next, and a restart starts it", contents.manifest.id);
+    Ok(())
+}
+'''
     mn.write_text(text)
 
-    print("patched ui/surface/input/secure/keystore + HIDL keymaster 4.0 + wlan start order + wipe/backup/install/part commands")
+    print("patched ui/surface/input/secure/keystore + HIDL keymaster 4.0 + wlan start order + wipe/backup/install/part/files/settings/systems commands")
 
 
 if __name__ == "__main__":
