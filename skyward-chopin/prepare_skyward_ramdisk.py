@@ -101,9 +101,19 @@ def main():
         entries.append({"name": name, "mode": mode, "uid": 0, "gid": 0,
                         "mtime": 0, "payload": open(path, "rb").read()})
 
-    for name in (b"cfg",):
+    for name in (b"cfg", b"wlan-libs"):
         entries.append({"name": name, "mode": 0o040755, "uid": 0, "gid": 0,
                         "mtime": 0, "payload": b""})
+    # The phone's own system keeps these two under other names: libdl_android
+    # only in the bootstrap folder, and the platform build of the keystore
+    # library not at all, its APEX not being mounted in a recovery.
+    for name, target in (
+        (b"wlan-libs/libdl_android.so", b"/mnt/system/system/lib64/bootstrap/libdl_android.so"),
+        (b"wlan-libs/android.system.keystore2-V1-ndk_platform.so",
+         b"/mnt/system/system/lib64/android.system.keystore2-V1-ndk.so"),
+    ):
+        entries.append({"name": name, "mode": 0o120777, "uid": 0, "gid": 0,
+                        "mtime": 0, "payload": target})
     for name, minor in ((b"dev/binder", 200), (b"dev/hwbinder", 212), (b"dev/vndbinder", 214)):
         entries.append({"name": name, "mode": 0o020000 | 0o666, "uid": 0, "gid": 0,
                         "mtime": 0, "payload": b"", "rdevmajor": 10, "rdevminor": minor})
