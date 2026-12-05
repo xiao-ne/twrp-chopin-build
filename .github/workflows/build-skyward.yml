@@ -92,9 +92,10 @@ jobs:
           (
             cd /tmp/libnl-3.7.0
             CC="$CC" AR="$TC/llvm-ar" RANLIB="$TC/llvm-ranlib" \
+              CFLAGS="-O2 -Din_addr_t=uint32_t" \
               ./configure --host=aarch64-linux-android --prefix="$LIB" \
                 --disable-shared --enable-static --disable-cli
-            make -j"$(nproc)"
+            make -j"$(nproc)" CFLAGS="-O2 -Din_addr_t=uint32_t"
             make install
           )
           # The supplicant itself, with the control interface a recovery drives.
