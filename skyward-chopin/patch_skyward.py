@@ -2227,6 +2227,20 @@ fn restore(from: PathBuf, parts: Vec<String>, dry: bool, config: &str) -> Result
         #[arg(long)]
         dry: bool,
     },
+    /// Wait for a computer to send a package over `adb sideload`, and
+    /// install it the way the install page does.
+    #[cfg(target_os = "android")]
+    Sideload {
+        /// Run a zip that installs by its own script.
+        #[arg(long)]
+        script: bool,
+        /// Go back into the recovery partitions an install writes over.
+        #[arg(long)]
+        keep: bool,
+        /// Take only what the phone's update keys signed.
+        #[arg(long)]
+        signed: bool,
+    },
     /// Back the phone up into a folder, the way the backup page does.
     #[cfg(target_os = "android")]
     Backup {"""
@@ -2238,6 +2252,8 @@ fn restore(from: PathBuf, parts: Vec<String>, dry: bool, config: &str) -> Result
     new = """        #[cfg(target_os = "android")]
         Cmd::Install { file, script, keep, signed, dry } => install(file, script, keep, signed, dry),
         #[cfg(target_os = "android")]
+        Cmd::Sideload { script, keep, signed } => sideload(script, keep, signed),
+        #[cfg(target_os = "android")]
         Cmd::Backup { to, parts, compress, verify, dry, config } => back_up(to, parts, compress, verify, dry, &config),"""
     if old not in text:
         raise SystemExit(f"{mn}: Backup dispatch not found")
@@ -2245,15 +2261,35 @@ fn restore(from: PathBuf, parts: Vec<String>, dry: bool, config: &str) -> Result
     text = text.rstrip() + "\n" + r'''
 #[cfg(target_os = "android")]
 fn install(file: PathBuf, script: bool, keep: bool, signed: bool, dry: bool) -> Result<()> {
-    use skyward_install::{Event, Installer, Options, Outcome, Place};
+    use skyward_install::{Installer, Options};
 
     let installer = Installer::open(file, Box::new(|| Ok(())), Options { keep, signed })?;
+    drive_installer(installer, script, dry)
+}
+
+/// Wait for a computer to send a package over `adb sideload`, and install it
+/// the way the install page does.
+#[cfg(target_os = "android")]
+fn sideload(script: bool, keep: bool, signed: bool) -> Result<()> {
+    use skyward_install::{Installer, Options};
+
+    let installer = Installer::start(Box::new(|| Ok(())), Options { keep, signed })?;
+    println!("waiting for a computer to send a package over adb sideload");
+    drive_installer(installer, script, false)
+}
+
+/// Answer the installer the way the pages would, until it ends.
+#[cfg(target_os = "android")]
+fn drive_installer(installer: skyward_install::Installer, script: bool, dry: bool) -> Result<()> {
+    use skyward_install::{Event, Outcome, Place};
+
     let current = booted_slot()?;
     let mut ended = false;
     while !ended {
         std::thread::sleep(std::time::Duration::from_millis(200));
         for event in installer.events() {
             match event {
+                Event::Waiting => println!("waiting for adb sideload"),
                 Event::Checking { size } => println!("looking at {size} bytes"),
                 Event::Ready { version, wipe } => {
                     match &version {
