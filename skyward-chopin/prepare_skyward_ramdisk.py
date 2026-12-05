@@ -47,6 +47,31 @@ on boot
 
 RCS = (b"init.recovery.hardware.rc", b"init.recovery.mt6893.rc", b"system/etc/init/hw/init.rc")
 
+WRAPPER = '''#!/system/bin/sh
+# Before a supplicant runs on this chip the calibration the driver asks for has
+# to be there: it lives on the nvdata partition, and the phone's own
+# wlan_assistant hands it to the driver over /dev/wmtWifi. The chip is then
+# brought up so the driver reads it, and the supplicant takes over.
+mkdir -p /mnt/vendor/nvdata
+grep -q " /mnt/vendor/nvdata " /proc/mounts 2>/dev/null || mount -o ro /dev/block/by-name/nvdata /mnt/vendor/nvdata 2>/dev/null
+pgrep -f wlan_assistant >/dev/null 2>&1 || LD_LIBRARY_PATH=/vendor/lib64:/vendor/lib64/hw:/mnt/system/system/lib64:/system/lib64 /vendor/bin/wlan_assistant >/dev/null 2>&1 &
+n=0
+while [ ! -e /dev/wmtWifi ] && [ $n -lt 50 ]; do
+    sleep 0.1
+    n=$((n + 1))
+done
+sleep 1
+echo 0 > /dev/wmtWifi 2>/dev/null
+sleep 1
+echo 1 > /dev/wmtWifi 2>/dev/null
+n=0
+while [ ! -e /sys/class/net/wlan0 ] && [ $n -lt 200 ]; do
+    sleep 0.1
+    n=$((n + 1))
+done
+exec /system/bin/wpa_supplicant.bin "$@"
+'''
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -59,6 +84,7 @@ def main():
     ap.add_argument("--mono-license", required=True)
     ap.add_argument("--mtp-rc", required=True)
     ap.add_argument("--wlan-modules")
+    ap.add_argument("--supplicant")
     args = ap.parse_args()
 
     work = args.work
@@ -137,6 +163,14 @@ def main():
         for name in sorted(os.listdir(args.wlan_modules)):
             add(b"lib/modules/" + name.encode(), os.path.join(args.wlan_modules, name))
             print("module", name)
+
+    if args.supplicant:
+        # The supplicant this recovery drives, and the wrapper that hands the
+        # driver its calibration and brings the chip up before it runs.
+        add(b"system/bin/wpa_supplicant.bin", args.supplicant, 0o100755)
+        entries.append({"name": b"system/bin/wpa_supplicant", "mode": 0o100755,
+                        "uid": 0, "gid": 0, "mtime": 0, "payload": WRAPPER.encode()})
+        print("supplicant", os.path.getsize(args.supplicant), "bytes and its wrapper")
 
     add(b"cfg/device.toml", config)
     add(b"cfg/system-init", args.system_init, 0o100755)

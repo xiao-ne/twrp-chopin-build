@@ -45,7 +45,7 @@ paths = [
 [wlan]
 modules = []
 interface = "wlan0"
-supplicant = "/vendor/bin/hw/wpa_supplicant"
+supplicant = "/system/bin/wpa_supplicant"
 libraries = [
     "/vendor/lib64",
     "/vendor/lib64/hw",
@@ -53,8 +53,6 @@ libraries = [
     "/wlan-libs",
     "/system/lib64",
 ]
-# What tells the driver it may start the chip, and with it the firmware load.
-writes = [{ path = "/dev/wmtWifi", value = "1" }]
 service = "android.hardware.wifi.supplicant.ISupplicant/default"
 probe = "http://connect.rom.miui.com/generate_204"
 
