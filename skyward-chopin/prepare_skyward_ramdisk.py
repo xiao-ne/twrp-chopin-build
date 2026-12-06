@@ -96,12 +96,18 @@ touch $DONE
 
 SIDELOAD_WATCH = r'''#!/system/bin/sh
 # Put the port back on adb if the sideload has not let go of it, and restart
-# into the recovery where even that does not bring it back.
+# into the recovery where even that does not bring it back. A package of a
+# couple of gigabytes takes a while to come over, so the wait is long and it
+# ends as soon as the sideload says it is done.
 LOG=/data/local/tmp/sideload.log
 DONE=/data/local/tmp/sideload.done
 mkdir -p /data/local/tmp 2>/dev/null
-sleep 150
-[ -f $DONE ] && exit 0
+n=0
+while [ $n -lt 180 ]; do
+    [ -f $DONE ] && exit 0
+    sleep 5
+    n=$((n + 1))
+done
 {
     echo "watchdog: the sideload did not finish, config=$(getprop sys.usb.config) state=$(getprop sys.usb.state) adbd=$(getprop init.svc.adbd)"
     pkill -f 'skywardsl sideload'
