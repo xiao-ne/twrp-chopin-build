@@ -2276,9 +2276,10 @@ fn sideload(script: bool, keep: bool, signed: bool) -> Result<()> {
     let installer = Installer::start(Box::new(|| Ok(())), Options { keep, signed })?;
     println!("waiting for a computer to send a package over adb sideload");
     let outcome = drive_installer(installer, script, false);
-    // Hand the port back to what it offers at rest, however the install
-    // ended, so the recovery is reachable again over adb.
-    let _ = skyward_sys::usb::switch(skyward_sys::usb::resting(), std::time::Duration::from_secs(5));
+    // The installer hands the port back to what it offers at rest as it
+    // ends, with the port bound to the adb function itself: doing that
+    // again here would take the port down and up under the adb session
+    // this command was started from.
     outcome
 }
 
@@ -2946,7 +2947,141 @@ fn systems_install(file: &Path, size: Option<u64>, dry: bool) -> Result<()> {
     text = text.replace(old, new, 1)
     sy.write_text(text)
 
-    print("patched ui/surface/input/secure/keystore + HIDL keymaster 4.0 + wlan start order + wipe/backup/install/part/files/settings/systems commands")
+    # The recovery's init rules bind the port only once someone has said the
+    # adb function's descriptors are written, and the one who says that is
+    # adbd, which a sideload stops. Nothing says it again when the sideload
+    # hands the port back, so the port it hands back stays dark and the
+    # phone has to be restarted by hand. The recovery binds the port itself
+    # instead, from what the same rules write, and takes it down itself.
+    ffs = args.skyward / "crates/skyward-install/src/ffs.rs"
+    text = ffs.read_text()
+    old = """use skyward_sys::set_prop;
+use skyward_sys::usb::{resting, set};"""
+    new = """use skyward_sys::{prop, set_prop};
+use skyward_sys::usb::{resting, set};"""
+    if old not in text:
+        raise SystemExit(f"{ffs}: the USB module's imports not found")
+    text = text.replace(old, new, 1)
+    old = """use std::time::Duration;"""
+    new = """use std::time::{Duration, Instant};"""
+    if old not in text:
+        raise SystemExit(f"{ffs}: the Duration import not found")
+    text = text.replace(old, new, 1)
+    old = """/// How long init gets to carry out a change of USB configuration.
+const SWITCH: Duration = Duration::from_secs(10);"""
+    new = """/// How long init gets to carry out a change of USB configuration.
+const SWITCH: Duration = Duration::from_secs(10);
+
+/// The gadget the recovery's init rules offer the port through, and where
+/// the adb function lies in it.
+const GADGET: &str = "/config/usb_gadget/g1";
+const FUNCTION: &str = "ffs.adb";"""
+    if old not in text:
+        raise SystemExit(f"{ffs}: the switch timeout not found")
+    text = text.replace(old, new, 1)
+    old = """/// The function's control side: the thread that holds ep0 and answers the
+/// computer's control requests there.
+pub struct Usb {"""
+    new = """/// Write `text` into a file of the gadget.
+fn write_gadget(path: &str, text: &str) -> Result<()> {
+    std::fs::write(path, text).with_context(|| format!("write {path}"))
+}
+
+/// Take the adb function off the port's configuration, where it is on it.
+fn unlink_function() -> Result<()> {
+    let at = format!("{GADGET}/configs/b.1/f1");
+    match std::fs::remove_file(&at) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("take {at} off the configuration")),
+    }
+}
+
+/// Offer the port with the adb function, as the recovery's init rules do
+/// when the port is to offer adb, but without waiting for someone to say the
+/// function's descriptors are written: the rule for sideload waits for that
+/// word, and the one who says it is adbd, which a sideload stops.
+fn bind() -> Result<()> {
+    let controller = prop("sys.usb.controller").unwrap_or_default();
+    ensure!(!controller.is_empty(), "the port names no controller to bind to");
+    write_gadget(&format!("{GADGET}/UDC"), "none")?;
+    write_gadget(&format!("{GADGET}/idProduct"), "0x4E11")?;
+    write_gadget(&format!("{GADGET}/configs/b.1/strings/0x409/configuration"), "adb")?;
+    unlink_function()?;
+    std::os::unix::fs::symlink(format!("{GADGET}/functions/{FUNCTION}"), format!("{GADGET}/configs/b.1/f1"))
+        .context("put the adb function in the configuration")?;
+    write_gadget(&format!("{GADGET}/UDC"), &controller).context("bind the adb function to the port")
+}
+
+/// Take the port down and the adb function off it, as the recovery's init
+/// does when the port goes to none.
+fn unbind() -> Result<()> {
+    write_gadget(&format!("{GADGET}/UDC"), "none")?;
+    unlink_function()
+}
+
+/// Offer the adb function again at rest: adbd takes the function back, and
+/// the port is bound with it whether init's own rule for that ran or not.
+fn rest(timeout: Duration) -> Result<()> {
+    let config = resting();
+    set_prop("sys.usb.ffs.ready", "0")?;
+    set_prop("sys.usb.config", "none")?;
+    set_prop("sys.usb.config", config)?;
+    let start = Instant::now();
+    while prop("sys.usb.ffs.ready").as_deref() != Some("1") {
+        ensure!(start.elapsed() < timeout, "adbd did not take the adb function back in {} ms", timeout.as_millis());
+        thread::sleep(Duration::from_millis(20));
+    }
+    if prop("sys.usb.state").as_deref() == Some(config) {
+        return Ok(());
+    }
+    bind()?;
+    set_prop("sys.usb.state", config)
+}
+
+/// The function's control side: the thread that holds ep0 and answers the
+/// computer's control requests there.
+pub struct Usb {"""
+    if old not in text:
+        raise SystemExit(f"{ffs}: the Usb struct not found")
+    text = text.replace(old, new, 1)
+    old = """            set(resting(), SWITCH).with_context(|| format!("after {e:#}"))?;"""
+    if old not in text:
+        raise SystemExit(f"{ffs}: the open's fallback not found")
+    new = """            rest(SWITCH).with_context(|| format!("after {e:#}"))?;"""
+    text = text.replace(old, new, 1)
+    old = """        set_prop("sys.usb.ffs.ready", "1")?;
+        set("sideload", SWITCH)?;
+        Ok((usb, Endpoints { out, inn, shared }))"""
+    new = """        bind()?;
+        set_prop("sys.usb.state", "sideload")?;
+        Ok((usb, Endpoints { out, inn, shared }))"""
+    if old not in text:
+        raise SystemExit(f"{ffs}: the sideload's offer not found")
+    text = text.replace(old, new, 1)
+    old = """    pub fn close(mut self, endpoints: Endpoints) -> Result<()> {
+        set("none", SWITCH)?;
+        drop(endpoints);
+        let answered = self.stop_control();
+        drop(self);
+        set(resting(), SWITCH)?;
+        answered
+    }"""
+    new = """    pub fn close(mut self, endpoints: Endpoints) -> Result<()> {
+        set_prop("sys.usb.ffs.ready", "0")?;
+        unbind()?;
+        drop(endpoints);
+        let answered = self.stop_control();
+        drop(self);
+        let back = rest(SWITCH);
+        answered.and(back)
+    }"""
+    if old not in text:
+        raise SystemExit(f"{ffs}: the close not found")
+    text = text.replace(old, new, 1)
+    ffs.write_text(text)
+
+    print("patched ui/surface/input/secure/keystore + HIDL keymaster 4.0 + wlan start order + wipe/backup/install/part/files/settings/systems commands + sideload USB bind")
 
 
 if __name__ == "__main__":
