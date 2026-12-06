@@ -3105,7 +3105,177 @@ pub struct Usb {"""
     text = text.replace(old, new, 1)
     ffs.write_text(text)
 
-    print("patched ui/surface/input/secure/keystore + HIDL keymaster 4.0 + wlan start order + wipe/backup/install/part/files/settings/systems commands + sideload USB bind")
+    # Only the edge swipe and the strength slider's release tapped the motor:
+    # a tap on a control, a slider dragged, and a dot of the unlock pattern
+    # gave nothing, though the phone's own system gives a tap of its own for
+    # each. The pages give them too now, through the one effect the shell
+    # plays the motor with.
+    ui_input = args.skyward / "crates/skyward-ui/src/app/input.rs"
+    text = ui_input.read_text()
+    old = """                Drag::Press { action: Some(a), .. } => {
+                    if let Some(p) = &mut self.row_press {
+                        p.lift(now);
+                    }
+                    fx.extend(self.act(a, now));
+                }"""
+    new = """                Drag::Press { action: Some(a), .. } => {
+                    if let Some(p) = &mut self.row_press {
+                        p.lift(now);
+                    }
+                    // A tap of the motor as the control answers.
+                    if self.state.vibrate {
+                        fx.push(Effect::Haptic);
+                    }
+                    fx.extend(self.act(a, now));
+                }"""
+    if old not in text:
+        raise SystemExit(f"{ui_input}: the tap not found")
+    text = text.replace(old, new, 1)
+    old = """                Drag::Slider(which, track) => {
+                    self.set_slider(&t, which, track, x);
+                    self.drag = Drag::Slider(which, track);
+                }"""
+    new = """                Drag::Slider(which, track) => {
+                    let was = steps(self.level(which));
+                    self.set_slider(&t, which, track, x);
+                    // A tap of the motor each time the slider reaches another
+                    // tenth of its span, so the finger feels it move without
+                    // the motor running all the way.
+                    if self.state.vibrate && steps(self.level(which)) != was {
+                        fx.push(Effect::Haptic);
+                    }
+                    self.drag = Drag::Slider(which, track);
+                }"""
+    if old not in text:
+        raise SystemExit(f"{ui_input}: the slider's move not found")
+    text = text.replace(old, new, 1)
+    old = """                    Some((Action::Pattern, _)) => {
+                        self.state.pattern.clear();
+                        self.trace(&t, x, y + scroll);
+                        Drag::Pattern
+                    }"""
+    new = """                    Some((Action::Pattern, _)) => {
+                        self.state.pattern.clear();
+                        self.trace(&t, x, y + scroll);
+                        // A tap of the motor as the first dot is taken, as
+                        // the pattern lock gives one for each.
+                        if self.state.vibrate && !self.state.pattern.is_empty() {
+                            fx.push(Effect::Haptic);
+                        }
+                        Drag::Pattern
+                    }"""
+    if old not in text:
+        raise SystemExit(f"{ui_input}: the pattern's first dot not found")
+    text = text.replace(old, new, 1)
+    old = """                Drag::Pattern => {
+                    self.trace(&t, x, y + scroll);
+                    self.drag = Drag::Pattern;
+                }"""
+    new = """                Drag::Pattern => {
+                    let drawn = self.state.pattern.len();
+                    self.trace(&t, x, y + scroll);
+                    // A tap of the motor for each dot joined.
+                    if self.state.vibrate && self.state.pattern.len() != drawn {
+                        fx.push(Effect::Haptic);
+                    }
+                    self.drag = Drag::Pattern;
+                }"""
+    if old not in text:
+        raise SystemExit(f"{ui_input}: the pattern's dots not found")
+    text = text.replace(old, new, 1)
+    text = text.rstrip() + "\n" + r'''
+/// A slider's place in tenths of its span, which the motor taps at.
+fn steps(level: f32) -> u32 {
+    (level.clamp(0.0, 1.0) * 10.0).round() as u32
+}
+'''
+    text = text.rstrip() + "\n" + r'''
+#[cfg(test)]
+mod haptic_tests {
+    use super::*;
+    use crate::app::testing::*;
+
+    #[test]
+    fn a_control_answered_taps_the_motor() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Settings, W, H, PPD);
+        let row = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Toggle(Switch::Vibrate)).expect("on the settings page").rect;
+        let (x, y) = row.centre();
+        let mut fx = app.touch(Touch::Down(x, y), &f, 0);
+        fx.extend(app.touch(Touch::Up, &f, 0));
+        assert!(fx.contains(&Effect::Haptic), "the motor taps as the switch answers");
+        // The tap worked the switch, so touch vibration is off for the next
+        // one, which is the one that must stay quiet.
+        app.state.vibrate = false;
+        let mut quiet = app.touch(Touch::Down(x, y), &f, 1000);
+        quiet.extend(app.touch(Touch::Up, &f, 1000));
+        assert!(!quiet.contains(&Effect::Haptic), "touch vibration off, the motor stays quiet");
+    }
+
+    #[test]
+    fn a_slider_taps_the_motor_as_it_passes_its_steps() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Settings, W, H, PPD);
+        let track = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Slider(Slider::Brightness)).expect("on the settings page").rect;
+        let y = track.y + track.h / 2.0;
+        app.touch(Touch::Down(track.x + track.w * 0.05, y), &f, 0);
+        let mut tapped = 0;
+        for step in 1..=8u64 {
+            let x = track.x + track.w * (0.05 + 0.1 * step as f32);
+            if app.touch(Touch::Move(x, y), &f, step * 16).contains(&Effect::Haptic) {
+                tapped += 1;
+            }
+        }
+        assert!(tapped >= 3, "the motor tapped as the slider climbed, {tapped} times");
+    }
+}
+'''
+    ui_input.write_text(text)
+
+    dec = args.skyward / "crates/skyward-ui/src/app/decrypt.rs"
+    text = dec.read_text()
+    text = text.rstrip() + "\n" + r'''
+#[cfg(test)]
+mod haptic_tests {
+    use super::*;
+    use crate::app::testing::*;
+
+    #[test]
+    fn each_dot_joined_taps_the_motor() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Decrypt, W, H, PPD);
+        app.data_waiting(Some((0, Keys::Pattern)));
+        let (cx, cy, span) = app.frame(&f, &i).pattern.expect("the grid is on the page");
+        let dots = widgets::pattern_dots(cx, cy, span);
+        let scroll = app.top().1;
+        assert!(app.touch(Touch::Down(dots[0].0, dots[0].1 - scroll), &f, 0).contains(&Effect::Haptic), "the first dot taps the motor");
+        assert!(app.touch(Touch::Move(dots[1].0, dots[1].1 - scroll), &f, 16).contains(&Effect::Haptic), "and the next one taps it again");
+    }
+}
+'''
+    dec.write_text(text)
+
+    # The pages' own checks look at what a control does; the motor's tap is
+    # asked for on its own, in the two checks above.
+    testing = args.skyward / "crates/skyward-ui/src/app/testing.rs"
+    text = testing.read_text()
+    old = """    let (x, y) = spot(app, f, i, action);
+    let mut fx = app.touch(Touch::Down(x, y), f, now);
+    fx.extend(app.touch(Touch::Up, f, now));
+    fx
+}"""
+    new = """    let (x, y) = spot(app, f, i, action);
+    let mut fx = app.touch(Touch::Down(x, y), f, now);
+    fx.extend(app.touch(Touch::Up, f, now));
+    fx.retain(|e| *e != Effect::Haptic);
+    fx
+}"""
+    if old not in text:
+        raise SystemExit(f"{testing}: the tap's helper not found")
+    text = text.replace(old, new, 1)
+    testing.write_text(text)
+
+    print("patched ui/surface/input/secure/keystore + HIDL keymaster 4.0 + wlan start order + wipe/backup/install/part/files/settings/systems commands + sideload USB bind + taps of the motor")
 
 
 if __name__ == "__main__":
