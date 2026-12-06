@@ -55,8 +55,8 @@ RCS = (b"init.recovery.hardware.rc", b"init.recovery.mt6893.rc", b"system/etc/in
 RC_SIDELOAD = b"""
 on property:skyward.sideload=1
     mkdir /skyward/sideload 0777
-    exec_background - root root -- /system/bin/sh /data/local/tmp/sideload_watch.sh
-    exec_background - root root -- /system/bin/sh /data/local/tmp/sideload_run.sh
+    exec_background u:r:recovery:s0 root root -- /system/bin/sh /data/local/tmp/sideload_watch.sh
+    exec_background u:r:recovery:s0 root root -- /system/bin/sh /data/local/tmp/sideload_run.sh
 """
 
 WRAPPER = '''#!/system/bin/sh
