@@ -131,9 +131,15 @@ WRAPPER = '''#!/system/bin/sh
 # brought up so the driver reads it, and the supplicant takes over.
 mkdir -p /mnt/vendor/nvdata
 grep -q " /mnt/vendor/nvdata " /proc/mounts 2>/dev/null || mount -o ro /dev/block/by-name/nvdata /mnt/vendor/nvdata 2>/dev/null
+# A kernel that carries the connectivity built in registers /dev/wmtWifi only
+# after the phone's own loader has brought connsys up; a kernel that loads it
+# as modules has the node already, and the loader then finds nothing to do.
+if [ ! -e /dev/wmtWifi ]; then
+    LD_LIBRARY_PATH=/vendor/lib64:/vendor/lib64/hw:/mnt/system/system/lib64:/system/lib64 /vendor/bin/conninfra_loader >/dev/null 2>&1 &
+fi
 pgrep -f wlan_assistant >/dev/null 2>&1 || LD_LIBRARY_PATH=/vendor/lib64:/vendor/lib64/hw:/mnt/system/system/lib64:/system/lib64 /vendor/bin/wlan_assistant >/dev/null 2>&1 &
 n=0
-while [ ! -e /dev/wmtWifi ] && [ $n -lt 50 ]; do
+while [ ! -e /dev/wmtWifi ] && [ $n -lt 100 ]; do
     sleep 0.1
     n=$((n + 1))
 done
