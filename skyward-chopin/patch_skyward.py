@@ -3016,10 +3016,20 @@ fn bind() -> Result<()> {
 /// Take the port down and the adb function off it. The name to write is the
 /// empty one: this kernel's configfs looks every other word up as a
 /// controller, and the recovery's own rules, which write none, are refused
-/// there, leaving the port bound.
+/// there, leaving the port bound. A port that is down already answers the
+/// empty name with no device, which is what it means.
 fn unbind() -> Result<()> {
-    write_gadget(&format!("{GADGET}/UDC"), "")?;
+    match write_gadget(&format!("{GADGET}/UDC"), "") {
+        Ok(()) => {}
+        Err(e) if already_down(&e) => {}
+        Err(e) => return Err(e),
+    }
     unlink_function()
+}
+
+/// Whether `e` is the kernel saying nothing is bound to the port.
+fn already_down(e: &anyhow::Error) -> bool {
+    e.root_cause().downcast_ref::<io::Error>().and_then(|io| io.raw_os_error()).is_some_and(|code| code == libc::ENODEV)
 }
 
 /// Offer the adb function again at rest: adbd takes the function back, and
