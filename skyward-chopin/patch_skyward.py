@@ -3318,6 +3318,15 @@ mod haptic_tests {
             "each step the finger passes taps the motor"
         );""",
         ),
+        (
+            args.skyward / "crates/skyward-ui/src/app/terminal.rs",
+            """        assert_eq!(app.touch(Touch::Up, &f, 1550), vec![Effect::SaveText { path: "/data/adb/a.txt".into(), text: "ba".into() }]);""",
+            """        assert_eq!(
+            app.touch(Touch::Up, &f, 1550),
+            vec![Effect::Haptic, Effect::SaveText { path: "/data/adb/a.txt".into(), text: "ba".into() }],
+            "the button answers, with a tap of the motor"
+        );""",
+        ),
     ]:
         body = path.read_text()
         if old not in body:
