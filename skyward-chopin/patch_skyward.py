@@ -2982,9 +2982,10 @@ const FUNCTION: &str = "ffs.adb";"""
     old = """/// The function's control side: the thread that holds ep0 and answers the
 /// computer's control requests there.
 pub struct Usb {"""
-    new = """/// Write `text` into a file of the gadget.
+    new = """/// Write `text` into a file of the gadget, which reads a line: a write
+/// without its newline loses its last letter, and the port does not bind.
 fn write_gadget(path: &str, text: &str) -> Result<()> {
-    std::fs::write(path, text).with_context(|| format!("write {path}"))
+    std::fs::write(path, format!("{text}\n")).with_context(|| format!("write {path}"))
 }
 
 /// Take the adb function off the port's configuration, where it is on it.
@@ -3010,7 +3011,7 @@ fn bind() -> Result<()> {
     unlink_function()?;
     std::os::unix::fs::symlink(format!("{GADGET}/functions/{FUNCTION}"), format!("{GADGET}/configs/b.1/f1"))
         .context("put the adb function in the configuration")?;
-    write_gadget(&format!("{GADGET}/UDC"), &controller).context("bind the adb function to the port")
+    write_gadget(&format!("{GADGET}/UDC"), &controller).with_context(|| format!("bind the adb function to the port {controller:?}"))
 }
 
 /// Take the port down and the adb function off it, as the recovery's init
