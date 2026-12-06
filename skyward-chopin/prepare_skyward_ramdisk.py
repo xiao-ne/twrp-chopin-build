@@ -55,9 +55,68 @@ RCS = (b"init.recovery.hardware.rc", b"init.recovery.mt6893.rc", b"system/etc/in
 RC_SIDELOAD = b"""
 on property:skyward.sideload=1
     mkdir /skyward/sideload 0777
-    exec_background u:r:recovery:s0 root root -- /system/bin/sh /data/local/tmp/sideload_watch.sh
-    exec_background u:r:recovery:s0 root root -- /system/bin/sh /data/local/tmp/sideload_run.sh
+    exec_background u:r:recovery:s0 root root -- /system/bin/sh /system/bin/skyward-sideload-watch
+    exec_background u:r:recovery:s0 root root -- /system/bin/sh /system/bin/skyward-sideload-run
 """
+
+# What the sideload runs from init, so that stopping adbd does not take it
+# down. The log and the flag it leaves go in the data partition, which
+# outlasts a restart; a port that does not come back on its own restarts the
+# phone into the recovery rather than leaving it dark until it is picked up.
+REBOOT_INTO_RECOVERY = r'''    dd if=/dev/zero of=/dev/block/by-name/misc bs=1 count=2048 conv=notrunc 2>/dev/null
+    printf 'boot-recovery\0' | dd of=/dev/block/by-name/misc bs=1 seek=0 conv=notrunc 2>/dev/null
+    printf 'recovery\0--\0' | dd of=/dev/block/by-name/misc bs=1 seek=512 conv=notrunc 2>/dev/null
+    sync
+    reboot
+'''
+
+SIDELOAD_RUN = r'''#!/system/bin/sh
+# Take the port for sideload: adb is stopped and the function is taken over
+# by the recovery's own adb, which reads the package the computer sends.
+LOG=/data/local/tmp/sideload.log
+DONE=/data/local/tmp/sideload.done
+mkdir -p /data/local/tmp 2>/dev/null
+rm -f $DONE
+say() {
+    echo "$1" >> $LOG
+}
+say "run start config=$(getprop sys.usb.config) state=$(getprop sys.usb.state) ffs=$(getprop sys.usb.ffs.ready) adbd=$(getprop init.svc.adbd)"
+ln -sf /system/bin/recovery /dev/skywardsl
+/dev/skywardsl sideload >> $LOG 2>&1
+say "run exit=$? config=$(getprop sys.usb.config) state=$(getprop sys.usb.state) ffs=$(getprop sys.usb.ffs.ready) adbd=$(getprop init.svc.adbd)"
+say "run gadget udc=$(cat /config/usb_gadget/g1/UDC 2>&1) f1=$(ls -l /config/usb_gadget/g1/configs/b.1/f1 2>&1)"
+dmesg | grep -i 'install:' | tail -10 >> $LOG
+sleep 8
+if [ "$(getprop sys.usb.state)" != "adb" ] || [ "$(getprop init.svc.adbd)" != "running" ]; then
+    say "run: the port did not come back; restarting into the recovery"
+    touch $DONE
+''' + REBOOT_INTO_RECOVERY + r'''fi
+touch $DONE
+'''
+
+SIDELOAD_WATCH = r'''#!/system/bin/sh
+# Put the port back on adb if the sideload has not let go of it, and restart
+# into the recovery where even that does not bring it back.
+LOG=/data/local/tmp/sideload.log
+DONE=/data/local/tmp/sideload.done
+mkdir -p /data/local/tmp 2>/dev/null
+sleep 150
+[ -f $DONE ] && exit 0
+{
+    echo "watchdog: the sideload did not finish, config=$(getprop sys.usb.config) state=$(getprop sys.usb.state) adbd=$(getprop init.svc.adbd)"
+    pkill -f 'skywardsl sideload'
+    sleep 2
+    setprop sys.usb.config none
+    sleep 2
+    setprop sys.usb.config adb
+    sleep 5
+    echo "watchdog: after config=$(getprop sys.usb.config) state=$(getprop sys.usb.state) ffs=$(getprop sys.usb.ffs.ready) adbd=$(getprop init.svc.adbd)"
+} >> $LOG 2>&1
+if [ "$(getprop sys.usb.state)" != "adb" ] || [ "$(getprop init.svc.adbd)" != "running" ]; then
+    echo "watchdog: the port did not come back; restarting into the recovery" >> $LOG
+    touch $DONE
+''' + REBOOT_INTO_RECOVERY + r'''fi
+'''
 
 WRAPPER = '''#!/system/bin/sh
 # Before a supplicant runs on this chip the calibration the driver asks for has
@@ -140,6 +199,13 @@ def main():
     def add(name, path, mode=0o100644):
         entries.append({"name": name, "mode": mode, "uid": 0, "gid": 0,
                         "mtime": 0, "payload": open(path, "rb").read()})
+
+    def add_text(name, text, mode=0o100755):
+        entries.append({"name": name, "mode": mode, "uid": 0, "gid": 0,
+                        "mtime": 0, "payload": text.encode()})
+
+    add_text(b"system/bin/skyward-sideload-run", SIDELOAD_RUN)
+    add_text(b"system/bin/skyward-sideload-watch", SIDELOAD_WATCH)
 
     for name in (b"cfg", b"wlan-libs"):
         entries.append({"name": name, "mode": 0o040755, "uid": 0, "gid": 0,
