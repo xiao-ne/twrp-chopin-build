@@ -3005,7 +3005,6 @@ fn unlink_function() -> Result<()> {
 fn bind() -> Result<()> {
     let controller = prop("sys.usb.controller").unwrap_or_default();
     ensure!(!controller.is_empty(), "the port names no controller to bind to");
-    write_gadget(&format!("{GADGET}/UDC"), "none")?;
     write_gadget(&format!("{GADGET}/idProduct"), "0x4E11")?;
     write_gadget(&format!("{GADGET}/configs/b.1/strings/0x409/configuration"), "adb")?;
     unlink_function()?;
@@ -3014,10 +3013,12 @@ fn bind() -> Result<()> {
     write_gadget(&format!("{GADGET}/UDC"), &controller).with_context(|| format!("bind the adb function to the port {controller:?}"))
 }
 
-/// Take the port down and the adb function off it, as the recovery's init
-/// does when the port goes to none.
+/// Take the port down and the adb function off it. The name to write is the
+/// empty one: this kernel's configfs looks every other word up as a
+/// controller, and the recovery's own rules, which write none, are refused
+/// there, leaving the port bound.
 fn unbind() -> Result<()> {
-    write_gadget(&format!("{GADGET}/UDC"), "none")?;
+    write_gadget(&format!("{GADGET}/UDC"), "")?;
     unlink_function()
 }
 
@@ -3079,6 +3080,18 @@ pub struct Usb {"""
     }"""
     if old not in text:
         raise SystemExit(f"{ffs}: the close not found")
+    text = text.replace(old, new, 1)
+    old = """    pub fn open(shared: Arc<Shared>) -> Result<(Usb, Endpoints)> {
+        set("none", SWITCH)?;"""
+    new = """    pub fn open(shared: Arc<Shared>) -> Result<(Usb, Endpoints)> {
+        set("none", SWITCH)?;
+        // The port is still bound with the adb function after that: this
+        // kernel's configfs refuses the name the recovery's own rule writes
+        // there, so the recovery takes the port down itself, before the
+        // function is opened.
+        unbind().context("take the port down for sideload")?;"""
+    if old not in text:
+        raise SystemExit(f"{ffs}: the open not found")
     text = text.replace(old, new, 1)
     ffs.write_text(text)
 
