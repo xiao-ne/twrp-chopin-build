@@ -47,6 +47,29 @@ on boot
 
 RCS = (b"init.recovery.hardware.rc", b"init.recovery.mt6893.rc", b"system/etc/init/hw/init.rc")
 
+# A sideload takes the port away from adbd by stopping it, and a process
+# started from an adb shell goes with it: the work is started from init
+# instead, which outlasts them both, and reports to a log on the data
+# partition that outlasts a restart. It goes in the main rc alone, so the
+# services are named once.
+RC_SIDELOAD = b"""
+service sideload-run /system/bin/sh /data/local/tmp/sideload_run.sh
+    class main
+    user root
+    group root
+    oneshot
+
+service sideload-watch /system/bin/sh /data/local/tmp/sideload_watch.sh
+    class main
+    user root
+    group root
+    oneshot
+
+on property:skyward.sideload=1
+    start sideload-watch
+    start sideload-run
+"""
+
 WRAPPER = '''#!/system/bin/sh
 # Before a supplicant runs on this chip the calibration the driver asks for has
 # to be there: it lives on the nvdata partition, and the phone's own
@@ -97,6 +120,8 @@ def main():
             e["payload"] = open(args.binary, "rb").read()
         if e["name"] in RCS:
             e["payload"] = e["payload"] + RC
+        if e["name"] == b"system/etc/init/hw/init.rc":
+            e["payload"] = e["payload"] + RC_SIDELOAD
         # Skyward does not use Android's AIDL servicemanager: the keys come
         # from HIDL keymaster through hwservicemanager. The ramdisk's older
         # servicemanager fails to load its libraries here and, because it is
