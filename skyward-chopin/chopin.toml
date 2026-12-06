@@ -42,6 +42,15 @@ paths = [
     "/sys/class/touch/touch_dev/update_rawdata",
 ]
 
+[haptics]
+# The AW8697 the phone's board carries: its driver keeps the click as a
+# waveform of its own, number 0 in the device tree (wf_0), and says how long
+# it plays as it is loaded. Its resonant frequency is what the driver
+# calibrated, in tenths of a hertz.
+click = 0
+resonance = "/sys/bus/i2c/devices/9-005a/f0"
+strength = { lightest = 0.5, strongest = 1.0 }
+
 [wlan]
 modules = []
 interface = "wlan0"
