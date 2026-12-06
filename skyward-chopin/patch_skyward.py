@@ -3273,7 +3273,56 @@ mod haptic_tests {
     if old not in text:
         raise SystemExit(f"{testing}: the tap's helper not found")
     text = text.replace(old, new, 1)
+    old = """    let (x, y) = widgets::button_rect(&app.theme()).centre();
+    let mut fx = app.touch(Touch::Down(x, y), f, now);
+    fx.extend(app.touch(Touch::Up, f, now));
+    fx
+}"""
+    new = """    let (x, y) = widgets::button_rect(&app.theme()).centre();
+    let mut fx = app.touch(Touch::Down(x, y), f, now);
+    fx.extend(app.touch(Touch::Up, f, now));
+    fx.retain(|e| *e != Effect::Haptic);
+    fx
+}"""
+    if old not in text:
+        raise SystemExit(f"{testing}: the button's helper not found")
+    text = text.replace(old, new, 1)
     testing.write_text(text)
+
+    # The checks that watched the motor stay still while a finger moved, or
+    # named every effect a button answered with, now see the tap it makes.
+    for path, old, new in [
+        (
+            args.skyward / "crates/skyward-ui/src/app/terminal.rs",
+            """        assert_eq!(app.touch(Touch::Up, &f, 150), vec![Effect::StartShell("/data/adb".into())]);""",
+            """        assert_eq!(
+            app.touch(Touch::Up, &f, 150),
+            vec![Effect::Haptic, Effect::StartShell("/data/adb".into())],
+            "the button answers, with a tap of the motor"
+        );""",
+        ),
+        (
+            args.skyward / "crates/skyward-ui/src/app/prefs.rs",
+            """        assert!(app.touch(Touch::Move(track.x + track.w * 0.75, y + 40.0), &f, 0).is_empty());
+        assert_eq!(app.panel(0), Some(0.75));""",
+            """        // The motor taps at the steps the finger passes, and the panel
+        // shows where the slider has got to.
+        assert!(app.touch(Touch::Move(track.x + track.w * 0.75, y + 40.0), &f, 0).iter().all(|e| *e == Effect::Haptic));
+        assert_eq!(app.panel(0), Some(0.75));""",
+        ),
+        (
+            args.skyward / "crates/skyward-ui/src/app/prefs.rs",
+            """        assert!(app.touch(Touch::Move(track.x + track.w * 0.8, y + 40.0), &f, 0).is_empty(), "nothing taps while the finger moves");""",
+            """        assert!(
+            app.touch(Touch::Move(track.x + track.w * 0.8, y + 40.0), &f, 0).iter().all(|e| *e == Effect::Haptic),
+            "each step the finger passes taps the motor"
+        );""",
+        ),
+    ]:
+        body = path.read_text()
+        if old not in body:
+            raise SystemExit(f"{path}: the check for the motor found nothing")
+        path.write_text(body.replace(old, new, 1))
 
     print("patched ui/surface/input/secure/keystore + HIDL keymaster 4.0 + wlan start order + wipe/backup/install/part/files/settings/systems commands + sideload USB bind + taps of the motor")
 
