@@ -53,21 +53,10 @@ RCS = (b"init.recovery.hardware.rc", b"init.recovery.mt6893.rc", b"system/etc/in
 # partition that outlasts a restart. It goes in the main rc alone, so the
 # services are named once.
 RC_SIDELOAD = b"""
-service sideload-run /system/bin/sh /data/local/tmp/sideload_run.sh
-    class main
-    user root
-    group root
-    oneshot
-
-service sideload-watch /system/bin/sh /data/local/tmp/sideload_watch.sh
-    class main
-    user root
-    group root
-    oneshot
-
 on property:skyward.sideload=1
-    start sideload-watch
-    start sideload-run
+    mkdir /skyward/sideload 0777
+    exec_background - root root -- /system/bin/sh /data/local/tmp/sideload_watch.sh
+    exec_background - root root -- /system/bin/sh /data/local/tmp/sideload_run.sh
 """
 
 WRAPPER = '''#!/system/bin/sh
