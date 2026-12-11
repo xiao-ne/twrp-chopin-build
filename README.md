@@ -50,6 +50,40 @@ The tree carries the TEE chain (`keymaster@4.0-service.mitee`, `beanpod`,
 `keydirectory=/metadata/vold/metadata_encryption`. Whether that actually
 decrypts on the device is not yet verified.
 
+## vbmeta flags
+
+`fix_vbmeta.py` sets the AVB flags field of a vbmeta image so dm-verity stops
+checking it. It is a packaging tool for the ROM zip, not part of the recovery
+build, so it is not wired into `build.yml`.
+
+The field is a **big-endian** uint32 at offset 120 of the vbmeta image. Two
+bits are defined: `HASHTREE_DISABLED` (1) and `VERIFICATION_DISABLED` (2).
+Writing 3 as the bytes `03 00 00 00` is the value `0x03000000` -- two
+undefined bits -- and the MediaTek bootloader in lk refuses to boot a device
+whose vbmeta carries them. The bytes that mean 3 are `00 00 00 03`.
+
+On chopin only `flags = 1` works:
+
+| flags | effect | result |
+|---|---|---|
+| 0 | dm-verity on | a ported `boot.img` fails its hash, small warning text on the logo |
+| 1 | dm-verity off, signature still checked | boots, no warning -- what MiFlash leaves behind |
+| 3 | the whole AVB check skipped | lk refuses to boot, logo reboot loop |
+
+That is exactly what `fastboot --disable-verity flash vbmeta_a` produces, so
+baking the flags into the image makes every flashing route behave the same and
+sidesteps a bug in platform-tools fastboot 36.0.x, which cannot patch the
+flags on this device at all ("Failed to find AVB_MAGIC at offset: 0" --
+`copy_avb_footer()` consumes the file descriptor without rewinding it; 35.0.1
+and 29.0.5 work).
+
+```sh
+python3 fix_vbmeta.py <package>/FlashROM/images
+```
+
+The script also rewrites the entries of Xiaomi's `crclist.txt`, which MiFlash
+checks before flashing; otherwise it rejects the modified images.
+
 ## History
 
 This repo was reduced to a single commit. The long trail of build fixes it used
